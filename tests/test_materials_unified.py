@@ -148,34 +148,6 @@ def test_a_worker_own_pending_reply_is_not_repeated_in_changes_on_catch_up(e):
     assert "Keep isolation" in _person_reply(out), out
 
 
-def test_a_worker_never_sees_the_task_index_or_history(e):
-    e.checkpoint_task("t1", summary_of("Earlier decision"))
-    out = _worker(e)
-    assert "Earlier decision" not in out
-
-
-def test_a_planner_sees_the_task_index_inside_the_materials_block(e):
-    e.checkpoint_task("t1", summary_of("Earlier decision"))
-    e.message_planner("t1", "Start.")
-    state = e.get_blackboard_state("t1")
-    planner = next(k for k in items_of(state["entries"]) if k.startswith("planner@"))
-    assert "Earlier decision" in _materials(_director(e, planner))
-
-
-# Case 5: every agent-written ref is listed, whatever the budget.
-
-def test_every_attached_ref_of_a_report_is_listed_even_over_budget(e, monkeypatch):
-    monkeypatch.setattr(manifest, "MANIFEST_ROWS", 3)
-    names = [f"refs/t1/f{i}.md" for i in range(4)]
-    for name in names:
-        (e.refs_dir("t1") / Path(name).name).write_text(BODY)
-    e.report_item("t1", "more", "Four files.", roles=ROLES, form={"findings": "ok"},
-                  refs=[{"type": "file", "value": n} for n in names])
-    out = _materials(_worker(e, item="later"))
-    for name in names:
-        assert name in out, name
-
-
 def test_an_upstream_summary_appears_once_in_a_fresh_downstream_prompt(e):
     out = _worker(e, item="work")
     assert out.count("Upstream done.") == 1

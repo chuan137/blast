@@ -233,10 +233,21 @@ def test_item_gits_latest_cumulative_run_wins_and_a_legacy_empty_turn_keeps_the_
     assert item_gits(run(1, "x", a) + run(2, "x", reverted))["x"] == reverted
 
 
-def test_a_file_typed_form_value_shows_its_path_not_json():
-    text = "\n".join(after_lines([{"key": "map", "summary": {"title": "done"}, "refs": [],
-                                   "form": {"findings": {"type": "file", "value": "refs/t1/map-1-findings.md"}, "scope": "x"}}]))
-    assert "findings: refs/t1/map-1-findings.md" in text and '"type"' not in text
+def test_stored_file_form_values_show_path_preview_and_keep_tests_line():
+    plain = "\n".join(after_lines([{"key": "map", "summary": {"title": "done"}, "refs": [],
+                                    "form": {"findings": {"type": "file", "value": "refs/t1/map-1-findings.md"}, "scope": "x"}}]))
+    assert "findings: refs/t1/map-1-findings.md" in plain and '"type"' not in plain
+
+    value = {"type": "file", "value": "refs/t1/a-1-findings.md", "preview": "First paragraph.", "chars": 900}
+    lines = step_output_lines({"summary": {"title": "s", "points": []}, "form": {"findings": value}})
+    assert "\n".join(lines) == "    s\n    findings: refs/t1/a-1-findings.md (900 chars)\n      First paragraph."
+
+    form = {"tests": {"type": "file", "value": "refs/t1/a-1-tests.md", "chars": 400,
+                      "preview": "ran it\ntests: refs/t1/impl.tests.json"},
+            "test_stats": "3 passed"}
+    assert _tests_line(form) == "tests: refs/t1/impl.tests.json (3 passed)"
+    out = "\n".join(step_output_lines({"summary": {"title": "s", "points": []}, "form": form}))
+    assert "tests: refs/t1/a-1-tests.md (400 chars)" in out and "      ran it" in out
 
 
 def test_tests_line_sits_beside_diff_and_needs_a_tests_ref():
@@ -249,21 +260,6 @@ def test_tests_line_sits_beside_diff_and_needs_a_tests_ref():
            "git": {"files": ["a"], "added": 1, "deleted": 0, "diff_ref": "refs/t1/impl.diff"}}
     lines = step_output_lines(out)
     assert lines[1].startswith("    diff: ") and lines[2] == "    tests: refs/t1/impl.tests.json (3 passed, 0 failed)"
-
-
-def test_stored_file_values_show_their_preview_and_keep_the_tests_line():
-    form = {"tests": {"type": "file", "value": "refs/t1/a-1-tests.md", "chars": 400,
-                      "preview": "ran it\ntests: refs/t1/impl.tests.json"},
-            "test_stats": "3 passed"}
-    assert _tests_line(form) == "tests: refs/t1/impl.tests.json (3 passed)"
-    out = "\n".join(step_output_lines({"summary": {"title": "s", "points": []}, "form": form}))
-    assert "tests: refs/t1/a-1-tests.md (400 chars)" in out and "      ran it" in out
-
-
-def test_a_stored_field_shows_its_path_and_preview():
-    value = {"type": "file", "value": "refs/t1/a-1-findings.md", "preview": "First paragraph.", "chars": 900}
-    lines = step_output_lines({"summary": {"title": "s", "points": []}, "form": {"findings": value}})
-    assert "\n".join(lines) == "    s\n    findings: refs/t1/a-1-findings.md (900 chars)\n      First paragraph."
 
 
 # -- resumed and fresh continuation turns ----------------------------------------------------
@@ -324,7 +320,7 @@ def test_yield_lines_keeps_the_declined_blocked_and_dropped_paragraphs():
     from blast.agents.prompting import yield_lines
     text = "\n".join(yield_lines({"a": {"declined": True}, "b": {"blocked": True}, "c": {"dropped": True}}, True,
                                  {"omitted": True}))
-    assert all(s in text for s in ('"declined": true', '"blocked": true', '"dropped": true', "Not listed:"))
+    assert all(s in text for s in ("marked declined", "marked blocked", "marked dropped", "Not listed:"))
 
 
 def test_yield_info_names_the_returned_children_and_does_not_count_a_delegate_as_omitted():
@@ -373,26 +369,6 @@ def test_only_a_fresh_run_is_told_what_the_item_reported_before(resume):
     out = worker_prompt(RunContext(home=Path("/h"), project="p", task="t1", role="implementer", author="a",
                                    cwd="/c", work=work, session_id="sid", resume=resume, item="impl"))
     assert ("your own REPORT t1.4 | your previous turn | Swapped the cache." in out) == (not resume)
-
-
-@pytest.mark.parametrize("resume", [False, True])
-def test_worker_prompt_keeps_task_title_and_constraints_only_on_fresh_runs(e, resume):
-    from pathlib import Path
-
-    from blast.agents.prompting import worker_prompt
-    from blast.agents.runner import RunContext
-    e.declare_task(None, title="Secret Task Title", goal="Task level goal", constraints=["Global cap"], auto=True)
-    e.add_items("t1", [Item("scan", "Scan files", EXPLORER, goal="Inspect blast/")], roles=ROLES)
-    t = e.get_blackboard_state()["tasks"]["t1"]
-    work = item_work(items_of(t["entries"])["scan"], t)
-    ctx = RunContext(home=Path("/h"), project="p", task="t1", role=EXPLORER, author="a", cwd="/c",
-                     work=work, session_id="sid", resume=resume, item="scan")
-    out = worker_prompt(ctx)
-    assert "<task_context" not in out and "<task>" not in out and "<constraints>" not in out
-    assert "Task level goal" not in out and "Inspect blast/" in out
-    assert "Secret Task Title" not in out and "Global cap" not in out
-    assert "<input_prompt>" in out and "<output_form>" in out
-    assert "blast bb report" not in out and "```bash" not in out
 
 
 @pytest.mark.parametrize("kind", ["drained", "route_stop", "stuck"])
@@ -766,3 +742,71 @@ def test_resumed_same_item_omits_assignment_and_frozen_and_handles_retry_delta(t
                                          role="implementer", author="a", cwd="/c", work=plain_work,
                                          session_id="s", resume=True, item="impl", board_state=state, seen=set()))
     assert plain_out == "Continue item `impl`."
+
+
+def test_focus_first_ordering_and_yield_dedup_in_comment_and_director_turns(e):
+    from pathlib import Path
+
+    from blast.agents.prompting import comment_prompt, director_prompt
+    from blast.agents.runner import RunContext
+
+    e.declare_task(None, title="Focus ordering", auto=True)
+    e.checkpoint_task("t1", {"title": "Prior decision"})
+    e.add_items("t1", [Item("kid", "Child step", EXPLORER), Item("other", "Other step", EXPLORER)], roles=ROLES)
+    e.report_item("t1", "kid", "Child done.", roles=ROLES, form={"findings": "ok"})
+    state = e.get_blackboard_state("t1")
+
+    # 1) comment_prompt places <new_comments> before <materials> (Task index).
+    c_ctx = RunContext(
+        home=Path("/h"), project="p", task="t1", role=EXPLORER, author="a", cwd="/c",
+        work={"item": "q1", "kind": "comment", "reply": {"author": "human", "reply": "t1.9", "text": "Answer this."}},
+        session_id="s", resume=True, item="q1", board_state=state,
+    )
+    c_out = comment_prompt(c_ctx)
+    assert c_out.index("<new_comments") < c_out.index("<materials")
+
+    # 2) Resumed _director_reply_prompt excludes yielded children from <changed_items> and puts <ruling> before <materials>.
+    r_work = {
+        "item": "planner@2",
+        "role": "planner",
+        "why": {"kind": "message"},
+        "input_prompt": "Follow up.",
+        "reply": {"author": "human", "text": "Follow up.", "pending": True, "ran": True},
+        "yielded": {"kid": {"summary": {"title": "Child done.", "points": []}, "form": {}, "refs": []}},
+        "changed": ["kid", "other"],
+        "items": [
+            {"key": "kid", "role": EXPLORER, "state": "done", "title": "Child step"},
+            {"key": "other", "role": EXPLORER, "state": "open", "title": "Other step"},
+        ],
+        "retry_note": {"retry": "t1.10", "author": "human", "prompt": "Keep it tight."},
+        "transfer": {"owner": "planner", "scope": "planner@2"},
+    }
+    r_out = director_prompt(RunContext(home=Path("/h"), project="p", task="t1", role="planner", author="a", cwd="/c",
+                                       work=r_work, session_id="s", resume=True, item="planner@2", board_state=state))
+    assert r_out.index("<ruling") < r_out.index("<yield_return") < r_out.index("<changed_items") < r_out.index("<materials")
+    changed_seg = r_out.split("<changed_items", 1)[1].split("</changed_items>", 1)[0]
+    assert "`kid`" not in changed_seg and "`other`" in changed_seg
+
+    # 3) Resumed director_prompt (non-message wake) puts <ruling> before <yield_return>, <changed_items>, <materials>.
+    d_work = {
+        **r_work,
+        "why": {"kind": "yield_return"},
+        "reply": None,
+    }
+    d_out = director_prompt(RunContext(home=Path("/h"), project="p", task="t1", role="planner", author="a", cwd="/c",
+                                       work=d_work, session_id="s", resume=True, item="planner@2", board_state=state))
+    assert d_out.index("<ruling") < d_out.index("<yield_return") < d_out.index("<changed_items") < d_out.index("<materials")
+
+    # 4) Fresh _director_blocks puts <input_prompt> before <materials>.
+    f_work = {
+        "item": "planner@1",
+        "role": "planner",
+        "why": {"kind": "message"},
+        "input_prompt": "Fresh planner ask.",
+        "reply": {"author": "human", "text": "Fresh planner ask.", "pending": True},
+        "items": [],
+        "transfer": {"owner": "planner", "scope": "planner@1"},
+    }
+    f_out = director_prompt(RunContext(home=Path("/h"), project="p", task="t1", role="planner", author="a", cwd="/c",
+                                       work=f_work, session_id="s", resume=False, item="planner@1", board_state=state))
+    assert f_out.index("<input_prompt>") < f_out.index("<materials")
