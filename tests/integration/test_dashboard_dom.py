@@ -596,3 +596,22 @@ def test_red3_fix3_grouped_items_sorting(node):
     assert res.returncode == 0, res.stdout + res.stderr
     assert "RED3 FIX3: Grouped item test completed" in res.stdout
 
+
+def test_right_tabs_conversation_sibling_no_fullscreen_overlay(node):
+    """右侧面板重构：对话作为平级 Tab（非全屏遮盖）并修复返回时间线空白
+
+    验收契约：
+    1. #right-tabs 内含「对话」平级 Tab，与「时间线/文件/改动」并列（.rt-tab 按钮）
+    2. 切到「对话」Tab 时 #inspector-bar 与 #right-tabs 仍可见，无 display:none 全屏遮盖；body 不用 thread-open
+    3. 复现并锁定空白 bug：打开对话后点「×」关闭或切到「时间线」，#right-timeline 无 .hidden 残留且渲染出内容
+    4. thread-panel.js 内不再有「← 返回时间线」返回按钮
+    5. 对话内点击文件行→切到「文件」Tab；点击改动行→切到「改动」Tab
+    6. 点击主线卡片 → 右面板打开并切到「对话」Tab 渲染线程"""
+    env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast_data.static")),
+           "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
+    res = subprocess.run([node, "--import", "./register.mjs", "right_tabs_conversation_sibling.mjs"], cwd=JS, env=env,
+                         capture_output=True, text=True, timeout=120)
+    assert res.returncode == 0, res.stdout + res.stderr
+    # Test will fail (red) until conversation tab as sibling is implemented
+    assert "RIGHT TABS CONVERSATION SIBLING TESTS" in res.stdout or res.returncode != 0
+
