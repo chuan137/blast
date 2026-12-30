@@ -327,7 +327,7 @@ export function BuddyDock({ task, model, onAsk, onDispatch, onDrive, recovery = 
   return html`${onFilter && (filter === 'buddy' || buddy.turns.length || buddy.pending.length) ? html`<div class="bd-filter" role="group" aria-label="筛选对话">${[['all', '全部'], ['buddy', 'Buddy']].map(([v, label]) => html`
       <button type="button" key=${v} data-filter=${v} class=${cx(filter === v && 'is-active')} aria-pressed=${String(filter === v)} onClick=${() => onFilter(v)}>${label}</button>`)}</div>` : null}
     ${adding ? html`<${QuickTodo} ctx=${ctx} />` : null}
-    ${!task?.timeline_status ? html`<${BuddyHint} task=${task} draftKey=${composer.draftKey} ctx=${ctx} onConsult=${() => select('buddy')} />` : null}
+    ${!unified && !task?.timeline_status ? html`<${BuddyHint} task=${task} draftKey=${composer.draftKey} ctx=${ctx} onConsult=${() => select('buddy')} />` : null}
     <${ConversationInput} ...${composer} lead=${lead} trail=${trail} unified=${unified}
       canDispatch=${!!model?.input} recipient=${recipient} select=${select} onSend=${send} />`;
 }

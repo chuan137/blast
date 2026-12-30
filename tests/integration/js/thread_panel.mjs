@@ -139,13 +139,27 @@ if (!threadPanel || threadPanel.classList.contains('hidden')) {
 assert.ok(threadPanel && !threadPanel.classList.contains('hidden'),
   'Clicking main message must open #thread-panel (missing feature)');
 
-// TEST 3: 主线消息显示"N 条回复" - 应显示"2 条回复"（2 条 COMMENT）
-// STRICT: 不能用 `|| messages.length > 0` 或其他逃生分支
+// TEST 3: 主线消息只保留唯一 Slack 头像堆叠线程入口胶囊（删除冗余的纯文本 .msg-thread-replies 行）
 const firstMsg = messages[0];
-const msgText = firstMsg.textContent;
-const hasReplyCount = msgText.match(/2\s*(条|个)?\s*回复/) !== null;
-assert.ok(hasReplyCount,
-  `Main message must show exactly "2 条回复" for 2 user comments, got: "${msgText}"`);
+assert.equal(firstMsg.querySelectorAll('.msg-thread-replies').length, 0,
+  'Duplicate plain-text .msg-thread-replies row must be removed');
+const replyPills = firstMsg.querySelectorAll('button.msg-replies');
+assert.equal(replyPills.length, 1, 'Expected exactly one Slack ReplyBar pill on main message');
+assert.match(replyPills[0].textContent, /3\s*条消息/,
+  `Single ReplyBar pill should show message count, got: "${replyPills[0].textContent}"`);
+
+// TEST 3b: 全高线程抽屉激活态 + 输入/输出表单默认折叠
+assert.ok(w.document.body.classList.contains('thread-open'),
+  'Opening thread panel must add body.thread-open for full-height drawer takeover');
+const ioToggle = threadPanel.querySelector('[data-act="toggle-io"]');
+assert.ok(ioToggle, 'Thread panel header must include collapsible IO form toggle');
+assert.equal(ioToggle.getAttribute('aria-expanded'), 'false', 'IO form must be collapsed by default');
+assert.equal(threadPanel.querySelector('.thread-io-drawer'), null, 'IO drawer must not render while collapsed');
+await click(ioToggle);
+assert.equal(ioToggle.getAttribute('aria-expanded'), 'true', 'IO form should expand on click');
+assert.ok(threadPanel.querySelector('.thread-io-drawer'), 'IO drawer should render when expanded');
+await click(ioToggle);
+assert.equal(ioToggle.getAttribute('aria-expanded'), 'false', 'IO form should collapse again on second click');
 
 // Test 2: Check thread panel structure — should have run cards
 if (threadPanel) {

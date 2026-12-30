@@ -1,26 +1,30 @@
-// Right panel: Slack-style thread for a main-thread item. Shows agent run cards and
-// user replies in chronological order, inline expand of run details (model, duration,
-// inputContext, outputContext, cost), top tabs (chat / files N / diff N), and a reply
-// composer fed by composerModel.
+// Right panel: Full-height Slack-style thread drawer for a main-thread item.
+// Shows a compact sticky header (← 返回时间线, branch title, status/cost summary,
+// default-collapsed "输入·输出表单 ▸" toggle), sub-tabs (对话 / 文件 / 改动),
+// flat Slack message rows for agent runs & user replies, inline amber Auditor alerts,
+// and a docked bottom reply composer.
 //
-// Rendered by window.blastUI.renderThreadPanel(container, { task, itemKey, ctx }).
-// dashboard.html opens this via openThreadPanel(key) when ctx.openThread is invoked.
+// Rendered by window.blastUI.renderThreadPanel(container, { task, itemKey, ctx, onClose, onReply }).
 import { html } from './html.js';
 import { useState } from 'preact/hooks';
+import { expand } from './store.js';
 import {
   branchThread, composerModel, itemThread, threadArtifacts,
-  inputContext, outputContext, ROLE_HUE, fmtClock, plural,
+  inputContext, outputContext, ROLE_HUE,
 } from './lib/index.js';
 
 const cx = (...parts) => parts.filter(Boolean).join(' ');
+
+const STATE_LABELS = {
+  running: '进行中', done: '已完成', blocked: '已阻塞',
+  you: '需决定', planned: '待执行', waiting: '等待中', ready: '就绪',
+};
 
 // Expanded run detail: model, duration, inputContext entries, outputContext entries, cost.
 // Always renders [data-cost] for test assertions.
 function RunDetail({ task, itemKey, turn: t }) {
   const cost = typeof t.cost === 'number' ? '$' + t.cost.toFixed(3) : '—';
   const secs = t.secs != null ? t.secs + 's' : null;
-
-  // Per-turn input / output context from lib/thread.js
   const inCtx = inputContext(task, itemKey, { turn: t.n });
   const outCtx = outputContext(task, itemKey, [], { turn: t.n });
 
@@ -52,7 +56,37 @@ function RunDetail({ task, itemKey, turn: t }) {
   </div>`;
 }
 
-// One agent run as a card: avatar, role, turn number, cost badge, and an expand toggle.
+// Collapsible IO drawer in the header (collapsed by default so chat gets 75-85% height).
+function ThreadIoDrawer({ task, itemKey }) {
+  const inCtx = inputContext(task, itemKey, null) || [];
+  const outCtx = outputContext(task, itemKey, [], null) || [];
+  if (!inCtx.length && !outCtx.length) {
+    return html`<div class="thread-io-drawer"><span class="thread-panel-reason">暂无输入/输出表单</span></div>`;
+  }
+  return html`<div class="thread-io-drawer">
+    ${inCtx.length > 0 ? html`<div class="run-detail-section">
+      <div class="run-detail-label run-detail-section-head">输入提示 / 输入表单</div>
+      ${inCtx.map((r, i) => html`<div key=${i} class="run-detail-ctx-row">
+        ${r.kind === 'instruction' ? html`<span class="run-detail-instruction">${r.text}</span>` : null}
+        ${r.kind === 'prompt' ? html`<span class="run-detail-ref">${r.label || r.path}</span>` : null}
+        ${r.kind === 'ref' ? html`<span class="run-detail-ref">${r.path || (r.ref && r.ref.value) || ''}</span>` : null}
+        ${r.kind === 'after' ? html`<span class="run-detail-after">after: ${r.label}</span>` : null}
+        ${r.kind === 'field' ? html`<span class="run-detail-field">${r.name}: ${String(r.value || '')}</span>` : null}
+      </div>`)}
+    </div>` : null}
+    ${outCtx.length > 0 ? html`<div class="run-detail-section">
+      <div class="run-detail-label run-detail-section-head">输出表单</div>
+      ${outCtx.map((r, i) => html`<div key=${i} class="run-detail-ctx-row">
+        ${r.kind === 'diff' ? html`<span class="run-detail-diff">${r.files} +${r.added} −${r.deleted}</span>` : null}
+        ${r.kind === 'file' ? html`<span class="run-detail-file">${r.label || r.path}</span>` : null}
+        ${r.kind === 'ref' ? html`<span class="run-detail-ref">${typeof r.ref === 'object' ? r.ref.value : String(r.ref || '')}</span>` : null}
+        ${r.kind === 'field' ? html`<span class="run-detail-field">${r.name}: ${String(r.value || '')}</span>` : null}
+      </div>`)}
+    </div>` : null}
+  </div>`;
+}
+
+// One agent run as a flat Slack message row: 30px rounded-square avatar, role, turn tag, status, cost, summary.
 function RunCard({ card, task, itemKey }) {
   const [open, setOpen] = useState(false);
   const t = card.turn;
@@ -60,7 +94,6 @@ function RunCard({ card, task, itemKey }) {
   const hue = ROLE_HUE[role] || 'var(--text-faint)';
   const cost = typeof t.cost === 'number' ? '$' + t.cost.toFixed(3) : '—';
   const outcome = t.outcome || (t.report ? 'done' : t.blocked ? 'blocked' : t.finish ? 'ran' : 'running');
-  // Show the REPORT summary title if the turn has one
   const summaryTitle = t.report && t.report.summary && t.report.summary.title;
 
   return html`<div class="run-card" data-run=${t.n}>
@@ -81,8 +114,7 @@ function RunCard({ card, task, itemKey }) {
   </div>`;
 }
 
-// A REPORT record card: shows the REPORT summary title as a compact run-card.
-// Used when the REPORT entry is a loose record not associated with any agent run turn.
+// A REPORT record row: shows the REPORT summary title cleanly.
 function ReportCard({ card }) {
   const e = card.e;
   const summary = e && e.summary;
@@ -95,12 +127,13 @@ function ReportCard({ card }) {
       <span class="run-card-av" style=${'--hue: ' + hue}
         aria-hidden="true">${String(role).charAt(0).toUpperCase()}</span>
       <span class="run-card-role">${role}</span>
-      ${title ? html`<span class="run-card-summary">${title}</span>` : null}
+      <span class="run-card-outcome is-done">report</span>
     </div>
+    ${title ? html`<div class="run-card-summary">${title}</div>` : null}
   </div>`;
 }
 
-// A user reply card: shows the reply text in-line.
+// A user reply row: flat Slack message style.
 function ReplyCard({ card }) {
   const r = card.r;
   const text = r.text || '';
@@ -110,7 +143,7 @@ function ReplyCard({ card }) {
   </div>`;
 }
 
-// Tab bar for the thread panel (chat / files N / diff N).
+// Tab bar for the thread panel (对话 / 文件 N / 改动 N).
 function ThreadTabs({ tab, onTab, filesCount, diffCount }) {
   const TABS = [
     { key: 'chat', label: '对话' },
@@ -125,52 +158,100 @@ function ThreadTabs({ tab, onTab, filesCount, diffCount }) {
   </div>`;
 }
 
-// The reply composer at the bottom of the thread panel (or a reason when composing is blocked).
-function ThreadComposer({ task, item, thread }) {
+// The reply composer at the bottom of the thread panel.
+function ThreadComposer({ task, item, thread, onReply }) {
+  const [text, setText] = useState('');
+  const [sending, setSending] = useState(false);
   const comp = item ? composerModel(task, item, thread) : { visible: false, reason: '无法回复' };
   if (!comp.visible && !comp.reason) return null;
   if (!comp.visible) {
     return html`<div class="thread-panel-reason">${comp.reason}</div>`;
   }
+  const submit = async (act) => {
+    const val = text.trim();
+    if (!val || sending || !onReply) return;
+    setSending(true);
+    try {
+      const ok = await onReply(act, val);
+      if (ok !== false) setText('');
+    } finally {
+      setSending(false);
+    }
+  };
   return html`<div class="thread-panel-composer-wrap">
     ${comp.reason ? html`<div class="thread-panel-reason">${comp.reason}</div>` : null}
     <textarea class="thread-panel-composer"
-      placeholder=${comp.placeholder || '回复…'}
-      rows="3"></textarea>
+      placeholder=${comp.placeholder || '针对此支线追问或回复…'}
+      value=${text}
+      disabled=${sending}
+      onInput=${(e) => setText(e.target.value)}
+      onKeyDown=${(e) => {
+        if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.isComposing) {
+          e.preventDefault();
+          const primary = (comp.buttons || []).find(b => b.kind === 'primary') || (comp.buttons || [])[0];
+          if (primary) submit(primary.act);
+        }
+      }}
+      rows="2"></textarea>
     <div class="thread-panel-buttons">
       ${(comp.buttons || []).map(b => html`<button key=${b.act} type="button"
+        disabled=${sending}
+        onClick=${() => submit(b.act)}
         class=${'tp-btn is-' + (b.kind || 'default')}>${b.label}</button>`)}
     </div>
   </div>`;
 }
 
-// The thread panel: chat view shows run cards + user replies in time order;
-// files tab shows real artifacts from threadArtifacts; diff tab shows git files.
-export function ThreadPanel({ task, itemKey, ctx }) {
+export function ThreadPanel({ task, itemKey, ctx, onClose, onReply }) {
   const [tab, setTab] = useState('chat');
 
   const item = (task.items || []).find(it => it.key === itemKey) || null;
   const thread = item ? itemThread(task, itemKey) : null;
   const branch = branchThread(task, itemKey);
 
-  // Include agent run cards (kind='turn'), user reply cards (kind='reply'),
-  // and REPORT record cards (kind='record' with action='REPORT') for loose reports.
+  // Persist IO drawer toggle per task+item so live refreshes never force-collapse user state
+  const ioStoreKey = 'tp-io:' + (task.id || '') + ':' + itemKey;
+  const ioOpen = expand.get(ioStoreKey) === true;
+  const toggleIo = () => expand.set(ioStoreKey, !ioOpen);
+
   const cards = (branch.cards || []).filter(c =>
     c.kind === 'turn' || c.kind === 'reply' ||
     (c.kind === 'record' && c.e && c.e.action === 'REPORT')
   );
 
-  // Real file lists from threadArtifacts and git data.
+  // Inline Buddy Auditor findings referencing this item (if any)
+  const itemFindings = (task.buddy_findings || []).filter(f =>
+    f && (f.item === itemKey || (f.location && String(f.location).includes(itemKey)))
+  );
+
   const artifacts = item && thread ? threadArtifacts(item, thread) : [];
   const fileArts = artifacts.filter(a => !a.diff);
   const gitFiles = (item && item.git && item.git.files) || [];
   const filesCount = fileArts.length;
   const diffCount = gitFiles.length;
 
+  const state = (item && item.state) || 'planned';
+  const stateLabel = STATE_LABELS[state] || state;
+  const costStr = item && typeof item.cost_usd === 'number' && item.cost_usd > 0 ? '$' + item.cost_usd.toFixed(2) : '';
+  const turnsCount = cards.filter(c => c.kind === 'turn').length;
+
   return html`<div class="thread-panel-inner">
     <div class="thread-panel-head">
-      <span class="thread-panel-title">${item ? (item.headline || item.title || item.key) : itemKey}</span>
+      <div class="thread-panel-head-top">
+        <button type="button" class="thread-panel-back" data-act="close-thread" onClick=${() => onClose && onClose()}>← 返回时间线</button>
+        <button type="button" class="thread-panel-close" aria-label="关闭线程" title="关闭线程" onClick=${() => onClose && onClose()}>×</button>
+      </div>
+      <div class="thread-panel-title">${item ? (item.headline || item.title || item.key) : itemKey}</div>
+      <div class="thread-panel-meta-row">
+        <span class="run-status" data-state=${state}>${stateLabel}</span>
+        ${turnsCount > 0 ? html`<span>${turnsCount} 轮运行</span>` : null}
+        ${costStr ? html`<span>${costStr}</span>` : null}
+        <button type="button" class="thread-io-toggle" data-act="toggle-io" aria-expanded=${String(ioOpen)} onClick=${toggleIo}>
+          输入·输出表单 ${ioOpen ? '▾' : '▸'}
+        </button>
+      </div>
     </div>
+    ${ioOpen ? html`<${ThreadIoDrawer} task=${task} itemKey=${itemKey} />` : null}
     <${ThreadTabs} tab=${tab} onTab=${setTab} filesCount=${filesCount} diffCount=${diffCount} />
     <div class="thread-panel-body">
       <div class="thread-panel-chat" style=${tab !== 'chat' ? 'display:none' : ''}>
@@ -182,12 +263,17 @@ export function ThreadPanel({ task, itemKey, ctx }) {
               if (card.kind === 'record') return html`<${ReportCard} key=${card.id} card=${card} />`;
               return null;
             })}
+        ${itemFindings.map(f => html`<div key=${f.id || f.title} class="audit-finding" data-severity=${f.severity || 'warn'} style="margin: 8px 14px; padding: 10px 12px;">
+          <div class="audit-finding-title" style="font-size: 12.5px;">⚠ Buddy Auditor：${f.title || ''}</div>
+          ${f.body ? html`<div class="audit-finding-body" style="font-size: 12px;">${f.body}</div>` : null}
+        </div>`)}
       </div>
       <div class="thread-panel-files" style=${tab !== 'files' ? 'display:none' : ''}>
         ${fileArts.length === 0
           ? html`<div class="thread-panel-empty">暂无文件</div>`
           : html`<div class="files-list">
-              ${fileArts.map(a => html`<div key=${a.path} class="files-list-row">
+              ${fileArts.map(a => html`<div key=${a.path} class="files-list-row" style="cursor:pointer"
+                onClick=${() => ctx && ctx.openFile && ctx.openFile(a.path)}>
                 <span class="files-list-name">${a.label || a.path.split('/').pop()}</span>
                 ${a.from ? html`<span class="files-list-from">${a.from}</span>` : null}
               </div>`)}
@@ -202,7 +288,8 @@ export function ThreadPanel({ task, itemKey, ctx }) {
                 const name = path ? path.split('/').pop() : path;
                 const added = typeof f === 'object' && f ? f.added || 0 : 0;
                 const deleted = typeof f === 'object' && f ? f.deleted || 0 : 0;
-                return html`<div key=${path || i} class="files-list-row">
+                return html`<div key=${path || i} class="files-list-row" style="cursor:pointer"
+                  onClick=${() => ctx && ctx.openDiff && ctx.openDiff(itemKey, path)}>
                   <span class="files-list-name">${name || path}</span>
                   ${added || deleted ? html`<span class="files-list-changes">+${added} −${deleted}</span>` : null}
                 </div>`;
@@ -211,7 +298,7 @@ export function ThreadPanel({ task, itemKey, ctx }) {
       </div>
     </div>
     <div class="thread-panel-footer">
-      <${ThreadComposer} task=${task} item=${item} thread=${thread} />
+      <${ThreadComposer} task=${task} item=${item} thread=${thread} onReply=${onReply} />
     </div>
   </div>`;
 }
