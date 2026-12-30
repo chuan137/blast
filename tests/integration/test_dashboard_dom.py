@@ -615,3 +615,66 @@ def test_right_tabs_conversation_sibling_no_fullscreen_overlay(node):
     # Test will fail (red) until conversation tab as sibling is implemented
     assert "RIGHT TABS CONVERSATION SIBLING TESTS" in res.stdout or res.returncode != 0
 
+
+def restore_state():
+    """Two tasks for the Conversation tab's restore rules (right_tabs_conversation_restore.mjs).
+
+    t_restore: items alpha and beta, each with a file artifact (REPORT refs) and a run; alpha also has
+    git changes. t_other: an item with the same key (alpha) and no artifacts."""
+    T0 = 1_760_000_000.0
+
+    def rec(task, tag, n, kind, action, ts, **f):
+        sep = "." if kind == "msg" else "#"
+        return {"id": f"{tag}{sep}{n}", "task": task, "kind": kind, "action": action, "timestamp": ts,
+                "author": f.pop("author", "agent"), **_shaped(f)}
+
+    recs = []
+    A = "t_restore"
+    base = {"role": "explorer", "model": None, "after": [], "max_attempts": 3, "final": False, "group": None}
+    recs += [rec(A, "t1", 1, "event", "TASK_CREATED", T0, author="human", number=1, title="Restore conversation",
+                 tags=["auto"], goal="Keep the conversation", constraints=[])]
+    recs += [rec(A, "t1", 2, "msg", "ITEM", T0 + 2, author="claude-planner", key="alpha", title="Alpha item", **base),
+             rec(A, "t1", 3, "msg", "ITEM", T0 + 3, author="claude-planner", key="beta", title="Beta item", **base)]
+    recs += [
+        rec(A, "t1", 10, "event", "AGENT_STARTED", T0 + 10, role="explorer", item="alpha", pid=1, session_id="s-1", model="sonnet", author="claude-explorer"),
+        rec(A, "t1", 11, "msg", "REPORT", T0 + 20, item="alpha", author="claude-explorer", refs=["out/alpha.md"], summary="Alpha written."),
+        rec(A, "t1", 12, "event", "AGENT_FINISHED", T0 + 21, started="t1#10", outcome="ok", cost_usd=0.01, author="claude-explorer"),
+        rec(A, "t1", 13, "event", "AGENT_STARTED", T0 + 30, role="explorer", item="beta", pid=2, session_id="s-2", model="sonnet", author="claude-explorer"),
+        rec(A, "t1", 14, "msg", "REPORT", T0 + 40, item="beta", author="claude-explorer", refs=["out/beta.md"], summary="Beta written."),
+        rec(A, "t1", 15, "event", "AGENT_FINISHED", T0 + 41, started="t1#13", outcome="ok", cost_usd=0.01, author="claude-explorer"),
+    ]
+    B = "t_other"
+    recs += [rec(B, "t2", 1, "event", "TASK_CREATED", T0 + 100, author="human", number=2, title="Other task",
+                 tags=["auto"], goal="Another task", constraints=[]),
+             rec(B, "t2", 2, "msg", "ITEM", T0 + 102, author="claude-planner", key="alpha", title="Other alpha", **base)]
+    state = replay_records(recs)
+    for t in state["tasks"]:  # a git summary on an item, as the server attaches it
+        for it in t.get("items") or []:
+            if t["id"] == A and it["key"] == "alpha":
+                it["git"] = {"files": [{"path": "src/alpha.js", "added": 2, "deleted": 1}], "commits": [],
+                             "added": 2, "deleted": 1, "diff_ref": "refs/t_restore/alpha.diff"}
+    return state
+
+
+def test_conversation_restore_returns_to_the_last_conversation_across_tabs_refresh_and_tasks(node):
+    """「再点对话回到刚才那条」：对话 Tab 回到最近打开的那条对话
+
+    1. 打开 A，切到时间线/文件/改动后再点「对话」：回到 A，「对话」Tab is-active，#thread-panel 可见有内容，#right-timeline 隐藏
+    2. 先开 A 再开 B，切走后点「对话」：显示 B
+    3. 切走后刷新（renderActiveView）：仍停在所选 Tab；停在对话时刷新：仍显示该对话
+    4. 点「×」后再点「对话」：不恢复 A，时间线可见有内容
+    5. 在对话内点文件行或改动行：切到对应 Tab，刷新后仍保持；再点「对话」回到 A
+    6. 从 A 换到有同名 item key 的任务后点「对话」：不自动打开任何对话，面板不空白"""
+    state = tempfile.mkstemp(suffix=".json")
+    os.close(state[0])
+    Path(state[1]).write_text(json.dumps(restore_state()))
+    try:
+        env = {"PATH": os.environ["PATH"], "STATE": state[1], "STATIC": str(resources.files("blast_data.static")),
+               "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
+        res = subprocess.run([node, "--import", "./register.mjs", "right_tabs_conversation_restore.mjs"], cwd=JS,
+                             env=env, capture_output=True, text=True, timeout=300)
+    finally:
+        os.unlink(state[1])
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "RIGHT TABS CONVERSATION RESTORE TESTS" in res.stdout
+
