@@ -977,9 +977,9 @@ class BlackboardMixin:
         ``run`` is the run state the change asks for (None: none) and ``max_cost_usd`` its new cap.
         ``write(resume)`` writes the change and returns what this returns; ``resume`` asks it to set
         ``run: running`` too: a cap alone that clears the spend resumes the task. The planner gets
-        one message turn when a resumed task's cap clears its spend; a resume alone leaves it asleep,
-        as the board holds nothing it has not seen or it reached its wake cap. A ``director: none``
-        or flow task is only resumed."""
+        one message turn when a resumed task's cap clears its spend, because resuming alone does not
+        wake it: the board holds nothing it has not seen, or it reached its wake cap. A task that is
+        ``director: none`` after the write, or a flow task, is only resumed."""
         lock = self.board_file(task).with_name("budget.lock")
         if not lock.parent.is_dir():
             return write(False)  # an unknown task: the write refuses it
@@ -991,7 +991,10 @@ class BlackboardMixin:
                       and isinstance(cap, (int, float)) and cap > run_cost(t["entries"]))
             resume = clears and run is None and max_cost_usd is not None
             result = write(resume)
-            if clears and (resume or run == RUN_RUNNING) and t.get("director") != "none" and not t.get("flow"):
+            if not (clears and (resume or run == RUN_RUNNING)):
+                return result
+            t = self.get_blackboard_state(task)  # the same write may have changed the director
+            if t.get("director") != "none" and not t.get("flow"):
                 try:
                     self.message_planner(task, f"任务已恢复，预算上限为 ${cap:g}，请继续执行未完成的工作。",
                                          author=author)
