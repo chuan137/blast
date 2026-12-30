@@ -1730,7 +1730,7 @@
     .rt-tab.is-active { color: var(--text-main); font-weight: 600; }
     .rt-tab.is-active::after { background: var(--text-main); }
     /* ---- Inspector Tier 2 (docs/design/inspector-toolbar.md): one quiet 40px row under the identical tab bar.
-       Files and Changes fill it, Timeline hides it; show/hide is driven by body.rt-on-{timeline,files,changes}
+       Files and Changes fill it, Timeline hides it; show/hide is driven by body.rt-on-{timeline,files,changes,thread}
        only. Every control is a borderless .icon-btn / .project-pick / .menu; the popovers anchor to the row. ---- */
     #right-inspector { container: panel / inline-size; }
     #inspector-wide-btn { margin-left: auto; }
@@ -1740,11 +1740,13 @@
     #inspector-sub + #inspector-meta-row { padding-top: 9px; }
     #inspector-sub-changes { display: none; }
     body.rt-on-timeline #inspector-sub { display: none; }
+    body.rt-on-thread #inspector-sub { display: none; }
     body.rt-on-changes #inspector-sub-files { display: none; }
     body.rt-on-changes #inspector-sub-changes { display: contents; }
     body.rt-on-changes #inspector-sub:has(> #inspector-sub-changes:empty) { display: none; }
     body.rt-on-timeline #inspector-meta-row, body.rt-on-changes #inspector-meta-row,
     body.rt-on-timeline #inspector-scroll, body.rt-on-changes #inspector-scroll { display: none; }
+    body.rt-on-thread #inspector-meta-row, body.rt-on-thread #inspector-scroll { display: none; }
     #inspector-sub .icon-btn { width: 28px; height: 28px; border-radius: 6px; }
     #inspector-sub .icon-btn svg { width: 16px; height: 16px; }
     #inspector-sub .icon-btn:disabled { opacity: .35; cursor: default; background: none; color: var(--text-sub); }
@@ -1790,7 +1792,7 @@
     #right-peek { display: none; padding: 12px 20px 24px; }
     body.rt-peek #right-peek { display: block; }
     body.rt-peek #inspector-sub, body.rt-peek #inspector-meta-row, body.rt-peek #inspector-scroll,
-    body.rt-peek #right-timeline, body.rt-peek #right-changes { display: none !important; }
+    body.rt-peek #right-timeline, body.rt-peek #right-changes, body.rt-peek #thread-panel { display: none !important; }
     .rp-bar { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; font-size: var(--fs-meta); }
     .rp-back, .rp-open { color: var(--text-faint); }
     .rp-back:hover, .rp-open:hover { color: var(--text-body); }
@@ -2166,7 +2168,7 @@
     .center-tab-unread:empty { display: none; }
 
     /* ---- Thread panel (Slack-style right panel) ---- */
-    .thread-panel { display: flex; flex-direction: column; overflow-y: auto; }
+    .thread-panel:not(.hidden) { display: flex; flex-direction: column; overflow-y: auto; }
     .thread-panel-inner { display: flex; flex-direction: column; min-height: 0; flex: 1; }
     .thread-panel-head { padding: 12px 16px 8px; border-bottom: 1px solid var(--border-subtle); }
     .thread-panel-title { font-size: 13px; font-weight: 600; color: var(--text-main); }
@@ -2482,7 +2484,7 @@
     .audit-empty-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent-green); margin-bottom: 4px; }
 
     /* 7. Full-Height Right Slack Thread Drawer */
-    #thread-panel.thread-panel {
+    #thread-panel.thread-panel:not(.hidden) {
       display: flex; flex-direction: column; flex: 1 1 auto; height: 100%; min-height: 0; overflow: hidden;
       background: var(--bg-canvas);
     }
@@ -4584,6 +4586,11 @@
         inspectorOverlay || !!(window.blastUI && window.blastUI.changesMenuOpen());
     }
 
+    // exactly one tab class while the tabs show (none for a turn-based task: Files chrome only); CSS does the rest
+    function syncTabClass(rtOn) {
+      ['timeline', 'files', 'changes', 'thread'].forEach(function(t) { document.body.classList.toggle('rt-on-' + t, rtOn && rightTab === t); });
+    }
+
     // Show the item view or the task's view: which regions are shown, the crumb, the right panel's tabs.
     function syncItemMode(on) {
       // The right panel looks the same on the main thread and on an item's thread: Timeline | Files for a
@@ -4593,8 +4600,7 @@
       if (rtOn && rightTab === 'changes' && !hasChanges(rtTask)) rightTab = 'timeline';
       document.body.classList.toggle('item-open', on);
       document.body.classList.toggle('rt-on', rtOn);
-      // exactly one tab class while the tabs show (none for a turn-based task: Files chrome only); CSS does the rest
-      ['timeline', 'files', 'changes', 'thread'].forEach(function(t) { document.body.classList.toggle('rt-on-' + t, rtOn && rightTab === t); });
+      syncTabClass(rtOn);
       ['thread', 'timeline', 'audit', 'settings'].forEach(function(m) {
         document.getElementById('view-' + m).classList.toggle('hidden', on || m.toUpperCase() !== currentViewMode);
       });
@@ -4716,6 +4722,7 @@
       if (!ch && rightTab === 'changes') rightTab = 'timeline';
       if (activeThreadKey && !itemByKey(task, activeThreadKey)) activeThreadKey = null;  // its item is gone
       if (rightTab === 'thread' && !activeThreadKey) rightTab = 'timeline';  // guard: no key → fall back
+      syncTabClass(true);   // callers and the guards above change rightTab after syncItemMode ran
       // the board marks the conversation on screen, not one kept behind another tab
       Array.prototype.forEach.call(document.querySelectorAll('#view-backlog .board-row[data-item]'), function(el) {
         el.classList.toggle('is-active-thread', isShownThread(el.getAttribute('data-item')));
