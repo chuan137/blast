@@ -7,7 +7,6 @@ from blast.core import run_context
 from blast.core.items import Item, ItemRejected, RoleTraits, item_state
 from blast.core.runs import claim_digest, pair_runs
 from fakes import bound_engine
-from handoff_checks import note_path, parts, record_id
 
 
 pytestmark = pytest.mark.real_run_lock
@@ -98,13 +97,3 @@ def test_renew_expire_and_retry(engine, monkeypatch):
         engine.block_item("t1", "a", "Stale", agent_run=identity(start))
     engine.block_item("t1", "a", "Needs help", agent_run=identity(new))
     assert pair_runs(engine.get_blackboard_state("t1")["entries"])[-1]["finished"]["outcome"] == "ok"
-
-
-def test_an_expired_claim_writes_the_note_with_its_blocked_reason_under_unresolved(engine):
-    start = claim(engine)
-    assert engine.expire_claim("t1", start["id"], now=start["expires_at"] + 1)
-    state = engine.get_blackboard_state("t1")
-    text = note_path(engine, "a").read_text()
-    assert record_id(state, "BLOCKED", "a") in text
-    reason = next(e for e in state["entries"] if e.get("action") == "BLOCKED" and e.get("item") == "a")
-    assert reason["summary"]["title"] in parts(text)[1]

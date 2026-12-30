@@ -1017,7 +1017,7 @@ def test_a_compacted_yield_resume_delivers_the_return_and_costs_no_attempt(tmp_p
     assert len(calls) == 2 and _is_compaction(calls[0]) and not _is_compaction(calls[1])
     resume, sid, prompt = seen[-1]
     assert resume is True and sid == first["session_id"]
-    assert '"try-a"' in prompt and "A is fine" in prompt
+    assert "`try-a`" in prompt and "A is fine" in prompt
     entries = _state(engine, tid)["entries"]
     runs = [e for e in entries if e["action"] == AGENT_STARTED and e.get("item") == "work"]
     assert len(runs) == 2 and _numbers_before_and_after(runs[-1]), runs[-1]
@@ -1059,7 +1059,8 @@ def test_only_a_compacted_session_reads_its_upstream_in_full_again(tmp_path, eng
     assert first["outcome"] == "ok" and OMITTED not in prompts[0]
     second = agent_runner.run(tmp_path, TEST_PROJECT, assignment(), spec, popen=spawn)
     assert second["outcome"] == "ok" and second["resumed"] is True, second
-    assert (OMITTED in prompts[-1]) is omitted
+    assert ("refs/t44/up.report.md" not in prompts[-1]) is omitted
+    assert OMITTED not in prompts[-1]
 
 
 

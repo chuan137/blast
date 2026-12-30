@@ -79,8 +79,8 @@ def test_item_run_prompt_is_built_from_the_item(engine, tmp_path, monkeypatch):
     prompt, system = cmd[2], cmd[cmd.index("--append-system-prompt") + 1]
     assert prompt.startswith('<assignment task="t1" item="check" role="reviewer">\nDo item `check` on blast task t1 as the reviewer.')
     assert "<input_prompt>\nCheck the LRU numbers\n\nverify the RSS claim\n\n- a verdict per claim\n</input_prompt>" in prompt
-    assert f"- `lru` REPORT {rep} | new | see handoff_note | " in prompt
-    assert prompt.count("LRU fits: 11.8 MB RSS.") == 1  # in the handoff note, not again in its row
+    assert f"- `lru` REPORT {rep} | new | LRU fits: 11.8 MB RSS. | " in prompt
+    assert prompt.count("LRU fits: 11.8 MB RSS.") == 1
     assert "`blast bb ref refs/t1/lru.report.md`" in prompt
     body = (engine.refs_dir("t1") / "lru.report.md").read_text()
     assert "LRU fits: 11.8 MB RSS." in body and "refs: t1.1 (record)" in body

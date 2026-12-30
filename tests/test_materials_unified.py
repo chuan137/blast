@@ -15,7 +15,6 @@ from blast.agents.runner import RunAssignment, RunContext
 from blast.core.common import summary_of
 from blast.core.items import Item, RoleTraits, items_of
 from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
-from handoff_checks import note_path, priorities, record_id
 
 pytestmark = pytest.mark.usefixtures("reuse_coding_fleet")
 
@@ -163,27 +162,6 @@ def test_a_planner_sees_the_task_index_inside_the_materials_block(e):
     assert "Earlier decision" in _materials(_director(e, planner))
 
 
-# Case 4: one budget across catch-up, shelf and reports; overflow names the full-text command.
-
-def _shelf(n):
-    return [{"item": "up", "report": f"t1.{100 + i}", "summary": {"title": f"History {i}"}} for i in range(n)]
-
-
-def test_the_row_budget_counts_catch_up_rows_and_cuts_shelf_first(e, monkeypatch):
-    monkeypatch.setattr(manifest, "MANIFEST_ROWS", 24)
-    out = _worker(e, {"transfer": {"owner": "implementer", "changes": _catch_up(12), "shelf": _shelf(30)}})
-    assert _rows(out) <= 24, out
-    for i in range(12):
-        assert f"Catch-up {i}" in out, i
-
-
-def test_the_row_budget_overflow_names_the_full_text_command(e, monkeypatch):
-    monkeypatch.setattr(manifest, "MANIFEST_ROWS", 24)
-    out = _worker(e, {"transfer": {"owner": "implementer", "changes": _catch_up(12), "shelf": _shelf(30)}})
-    overflow = [line for line in _materials(out).splitlines() if "more not listed" in line]
-    assert overflow and any("blast bb ref" in line or "blast bb diff" in line for line in overflow), overflow
-
-
 # Case 5: every agent-written ref is listed, whatever the budget.
 
 def test_every_attached_ref_of_a_report_is_listed_even_over_budget(e, monkeypatch):
@@ -198,59 +176,7 @@ def test_every_attached_ref_of_a_report_is_listed_even_over_budget(e, monkeypatc
         assert name in out, name
 
 
-# -- the handoff note in a fresh prompt: first block, one copy of each upstream summary ----------
-
-def _note(out):
-    """The text of the single ``<handoff_note>`` block, '' when there is none."""
-    if "<handoff_note>" not in out:
-        return ""
-    return out[out.index("<handoff_note>"):out.index("</handoff_note>")]
-
-
-def test_a_fresh_downstream_prompt_opens_with_one_note_per_upstream_before_task_and_materials(e):
-    e.add_items("t1", [Item("other", "Other", EXPLORER), Item("join", "Join", "implementer", after=("up", "other"))],
-                roles=ROLES)
-    e.report_item("t1", "other", "Other upstream done.", roles=ROLES, form={"findings": "ok"})
-    out = _worker(e, item="join")
-    note = _note(out)
-    assert note, "a fresh worker gets a <handoff_note> block"
-    assert "<task>" in out and "<materials" in out
-    first = out.index("<handoff_note>")
-    assert all(first < out.index(tag) for tag in ("<task>", "<materials") if tag in out)
-    if "<input_form>" in out:
-        assert first < out.index("<input_form>")
-    state = e.get_blackboard_state("t1")
-    assert record_id(state, "REPORT", "up") in note and "Upstream done." in note
-    assert record_id(state, "REPORT", "other") in note and "Other upstream done." in note
-
-
-def test_a_fresh_child_and_a_fresh_yielded_parent_get_the_yield_record_as_p1(e):
-    e.add_items("t1", [Item("split", "Split", "implementer")], roles=ROLES)
-    e.yield_items("t1", "split", [Item("split-fix", "Fix", EXPLORER)], roles=ROLES,
-                  summary={"title": "Split the work.", "points": ["Lock order is the risk."]})
-    state = e.get_blackboard_state("t1")
-    yield_id = record_id(state, "YIELD")
-    parent = _note(_worker(e, item="split"))
-    child = _note(_worker(e, item="split-fix"))
-    for note in (parent, child):
-        assert priorities(note)[yield_id] == "P1" and "Lock order is the risk." not in note
-
-
-def test_a_resumed_prompt_carries_no_handoff_note(e):
-    out = _worker(e, item="work", resume=True)
-    assert "<handoff_note>" not in out and "Upstream done." not in _note(out)
-
-
 def test_an_upstream_summary_appears_once_in_a_fresh_downstream_prompt(e):
     out = _worker(e, item="work")
     assert out.count("Upstream done.") == 1
-
-
-def test_a_handoff_note_is_not_published_as_a_task_file(e):
-    assert note_path(e, "up").is_file()
-    state = e.get_blackboard_state("t1")
-    data = task_context(e, "t1", state=state)
-    assert "handoff-up.md" not in {row["name"] for row in data["refs"]}
-    assert "handoff-up.md" not in format_context(data)
-    assert "handoff-up.md" not in _materials(_worker(e, item="work"))
 

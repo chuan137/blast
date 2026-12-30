@@ -12,7 +12,6 @@ from blast.core.items import (
 )
 from blast.core.items.validate import validate_add
 from fakes import FakeEmbedder, bound_engine
-from handoff_checks import note_path, parts, priorities, record_id
 
 pytestmark = pytest.mark.usefixtures("reuse_coding_fleet")
 
@@ -623,115 +622,23 @@ def test_the_live_next_steps_still_run_when_one_is_stale(engine):
     assert state(engine, "c") == "ready"
 
 
-# -- the handoff note: the engine writes refs/<task>/handoff-<stem>.md after each item write ----------
-
-def test_a_yield_note_lists_its_record_as_p1_and_the_child_keys_without_points(engine):
-    task(engine, it("p", role="reviewer"))
-    engine.yield_items("t1", "p", [it("fix-lock", "explorer"), {"key": "ask-ttl", "title": "ask", "role": "human"}],
-                       roles=ROLES, summary={"title": "Split the review.",
-                                             "points": ["Lock order needs a fix.", "TTL is a policy call."]})
-    path = note_path(engine, "p")
-    assert path.is_file()
-    text = path.read_text()
-    yielded = record_id(t(engine), "YIELD")
-    assert yielded in parts(text)[0] and priorities(text)[yielded] == "P1"
-    assert "Split the review." in text
-    assert "Lock order needs a fix." not in text and "TTL is a policy call." not in text
-    assert "fix-lock" in parts(text)[1] and "ask-ttl" in parts(text)[1]
-    # the points the note leaves out are one read away, under the listed id
-    record = engine.resolve_ref(yielded)["record"]
-    assert list(record["summary"]["points"]) == ["Lock order needs a fix.", "TTL is a policy call."]
-
-
-def test_a_report_note_lists_its_record_as_p2_without_points(engine):
-    task(engine, it("a", "explorer"))
-    engine.report_item("t1", "a", {"title": "Mapped the cache.", "points": ["Two callers."]},
-                       roles=ROLES, form={"findings": "ok"})
-    text = note_path(engine, "a").read_text()
-    reported = record_id(t(engine), "REPORT", "a")
-    assert reported in parts(text)[0] and priorities(text)[reported] == "P2"
-    assert "Mapped the cache." in parts(text)[0] and "Two callers." not in text
-
-
-HEADER = "---\ntitle: Evidence\ndescription: The finding in full.\n---\n"
-
-
-def test_long_points_and_findings_do_not_lengthen_the_note(engine):
-    task(engine, it("a", "reviewer"), it("b", "reviewer"))
-    for key, points, findings in (("a", ["x"], "y" * 400), ("b", ["x" * 90] * 3, "y" * 8000)):
-        engine.report_item("t1", key, {"title": "Same title.", "points": points},
-                           roles=ROLES, form={"verdict": "fail", "findings": HEADER + findings})
-    short, long = note_path(engine, "a").read_text(), note_path(engine, "b").read_text()
-    assert len(short) == len(long), (short, long)
-    assert "xxxx" not in long and "yyyy" not in long
-
-
-@pytest.mark.parametrize("verdict", ["fail", "redesign"])
-def test_the_findings_file_of_a_failed_review_is_p1_and_every_listed_ref_reads(engine, verdict):
-    task(engine, it("check", "reviewer"))
-    engine.report_item("t1", "check", {"title": "Race found.", "points": []}, roles=ROLES,
-                       form={"verdict": verdict, "findings": HEADER + "The lock is dropped early.\n" * 40},
-                       refs=[{"type": "pr", "value": "#12"}, {"type": "file", "value": "docs/x.md"}])
-    text = note_path(engine, "check").read_text()
-    rows = priorities(text)
-    findings = [v for v, p in rows.items() if p == "P1"]
-    assert len(findings) == 1 and findings[0].startswith("refs/t1/")
-    assert findings[0] in parts(text)[1] and rows[record_id(t(engine), "REPORT", "check")] == "P2"
-    assert list(rows.values()) == sorted(rows.values())
-    assert all(engine.resolve_ref(v) for v in rows), rows  # a pr or repo path is left to the record
-
-
-def test_a_failed_review_without_a_findings_file_makes_its_report_p1(engine):
-    task(engine, it("check", "reviewer"))
-    engine.report_item("t1", "check", {"title": "Race found.", "points": []}, roles=ROLES,
-                       form={"verdict": "fail", "findings": "Lock dropped early."})
-    text = note_path(engine, "check").read_text()
-    assert priorities(text)[record_id(t(engine), "REPORT", "check")] == "P1"
-    assert "Lock dropped early." not in text
-
-
-def test_a_block_writes_the_note_and_its_reason_sits_under_the_unresolved_part(engine):
-    task(engine, it("a", "explorer"))
-    blocked = engine.block_item("t1", "a", {"title": "Needs the staging key.", "points": []})
-    text = note_path(engine, "a").read_text()
-    assert blocked and blocked in text
-    assert "Needs the staging key." in parts(text)[1]
-
-
-def test_keys_that_differ_only_by_slash_and_underscore_write_different_notes(engine):
-    task(engine, it("impl/review", "explorer"), it("impl_review", "explorer"))
-    engine.report_item("t1", "impl/review", {"title": "Slash key finding.", "points": []},
-                       roles=ROLES, form={"findings": "x"})
-    engine.report_item("t1", "impl_review", {"title": "Underscore key finding.", "points": []},
-                       roles=ROLES, form={"findings": "y"})
-    slash, under = note_path(engine, "impl+review"), note_path(engine, "impl_review")
-    assert slash != under and slash.is_file() and under.is_file()
-    assert "Slash key finding." in slash.read_text() and "Underscore key finding." not in slash.read_text()
-    assert "Underscore key finding." in under.read_text() and "Slash key finding." not in under.read_text()
-
-
-def test_a_second_report_rewrites_the_note_with_the_latest_record(engine):
-    task(engine, it("a", "explorer"))
-    engine.report_item("t1", "a", {"title": "First pass.", "points": []}, roles=ROLES, form={"findings": "one"})
-    engine.reply_task("t1", "Redo it.", item="a")
-    engine.report_item("t1", "a", {"title": "Second pass.", "points": []}, roles=ROLES, form={"findings": "two"})
-    text = note_path(engine, "a").read_text()
-    assert record_id(t(engine), "REPORT", "a") in text
-    assert "Second pass." in text and "First pass." not in text
-
-
-@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root writes into read-only directories")
-def test_a_failed_note_write_keeps_the_record_and_the_call_returns(engine):
-    task(engine, it("a", "explorer"), it("b", "explorer"))
-    refs = engine.refs_dir("t1")
-    refs.mkdir(parents=True, exist_ok=True)
-    refs.chmod(0o500)  # every write into the task's refs now fails with an OSError
-    try:
-        engine.report_item("t1", "a", {"title": "Done despite the disk.", "points": []},
-                           roles=ROLES, form={"findings": "ok"})
-        engine.block_item("t1", "b", {"title": "Blocked despite the disk.", "points": []})
-    finally:
-        refs.chmod(0o700)
-    s = t(engine)
-    assert state(engine, "a") == "done" and state(engine, "b") == "blocked"
-    assert record_id(s, "REPORT", "a") and record_id(s, "BLOCKED", "b")
+def test_flow_planner_item_with_yielded_child_can_send_new_flow_while_harness_container_close_still_works(engine):
+    """Regression (t228): a planner item with flow_id that yielded children (is_container==True) can still
+    send a new --flow, while harness auto-close of a flow group container without flow/items still works."""
+    engine.declare_task("t1", title="Flow planner", auto=True)
+    engine.add_items("t1", [
+        Item("cleanup", "Cleanup", "planner", flow_id="f1"),
+        Item("grp", "Group", "planner", flow_id="f1", next="done"),
+        Item("c1", "Child", "explorer", parent="grp", flow_id="f1", next="done"),
+    ], roles=ROLES, from_handler=True)
+    engine.yield_items("t1", "cleanup", [Item("cleanup-ask", "Ask", "human")], roles=ROLES)
+    engine.report_item("t1", "cleanup-ask", "restore", roles=ROLES)
+    # Active planner item with flow_id + yielded child must be allowed to dispatch a new flow.
+    engine.report_item("t1", "cleanup", "Dispatching next flow.", roles=ROLES,
+                       flow={"type": "step", "key": "restore", "role": "explorer", "input_prompt": "Restore"})
+    from blast.core.items import items_of
+    assert "restore" in items_of(t(engine)["entries"])
+    # Harness container close (no flow/items/close/drop/retry) still bypasses director report gate.
+    engine.report_item("t1", "c1", "Child done.", roles=ROLES, form={"findings": "ok"})
+    engine.report_item("t1", "grp", "Group done.", roles=ROLES, author="blast-harness", returns={"c1": {}})
+    assert state(engine, "grp") == "done"

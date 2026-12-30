@@ -372,7 +372,7 @@ def test_both_sides_resume_their_own_session_through_the_runner(tmp_path, repo):
     assert [(k, resumed) for k, resumed, _, _ in seen] == [
         ("impl", False), ("impl/review", False), ("impl", True), ("impl/review", True)]
     assert seen[2][2] == seen[0][2] and seen[3][2] == seen[1][2]
-    assert "<handoff_return>" in seen[2][3] and '"findings": "bug"' in seen[2][3]
+    assert "<handoff_return>" in seen[2][3] and "findings: bug" in seen[2][3]
     assert "<handoff_return>" in seen[3][3] and "reported again" in seen[3][3]
     # the second review lists what changed since the tree its first review was started on
     assert "cumulative diff" not in seen[1][3]

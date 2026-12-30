@@ -25,7 +25,8 @@ from ..policy import profile_capabilities
 from ..setup import config
 from ..core.items import Item, step_gits
 from ..core.items.view import (
-    _inline_text, _is_file, _plural, _yield_info, diff_line, retry_note, summary_lines, task_total, tests_line, thaw,
+    _inline_text, _is_file, _plural, _yield_info, attached_files, diff_line, retry_note, summary_lines, task_total,
+    tests_line, thaw,
 )
 from .manifest import failed, manifest_lines
 from .runner import RunContext
@@ -355,21 +356,63 @@ def reply_lines(reply: Any, resumed: bool, ctx: Optional[RunContext] = None) -> 
     return out + ["", str(reply["text"])] + ([""] + points if points else []) + ([] if resumed else ["", "Take this into account in the item's work."])
 
 
+def _return_entry_lines(key: str, result: Mapping[str, Any], *, child: Optional[Mapping[str, Any]] = None,
+                        resumed: bool = True) -> List[str]:
+    """Compact bullet for one yield/handoff return entry (no raw JSON, skips empty values and lang metadata)."""
+    child = child or {}
+    head = child.get("title") if resumed else child.get("input_prompt")
+    summary = thaw(result.get("summary"))
+    title, points = summary_title(summary), summary_points(summary)
+    status = ([f"blocked: {result.get('reason') or 'no reason given'}"] if result.get("blocked") else []) + (
+        ["declined"] if result.get("declined") else [])
+    body = f"{title} ({'; '.join(status)})" if title and status else (title or "; ".join(status))
+    meta = f" ({head})" if head else ""
+    lines = [f"- `{key}`{meta}: {body}" if body else f"- `{key}`{meta}"]
+    if not resumed and child.get("choices"):
+        lines.append("  choices: " + ", ".join(f"{k}=[{'/'.join(v)}]" for k, v in child["choices"].items()))
+    lines += [f"  - {p}" for p in points]
+
+    def _fmt_file(name: str, val: Mapping[str, Any]) -> str:
+        c = val.get("chars")
+        sz = f" ({int(c)} B)" if isinstance(c, (int, float)) and not isinstance(c, bool) and c < 1000 else (
+            f" ({c / 1000:.1f} kB)" if isinstance(c, (int, float)) and not isinstance(c, bool) else "")
+        prev = str(val.get("preview") or "").strip()
+        return f"  {name}{sz}: `{val['value']}`" + (f" — {prev}" if prev else "")
+
+    for name, value in (thaw(result.get("form")) or {}).items():
+        if name in ("lang", "output_lang") or value in (None, "", [], {}):
+            continue
+        if _is_file(value):
+            lines.append(_fmt_file(name, value))
+        elif isinstance(value, list) and any(_is_file(x) for x in value):
+            lines += [_fmt_file(name, x) if _is_file(x) else f"  {name}: {x}" for x in value if x not in (None, "", [], {})]
+        elif isinstance(value, list):
+            lines.append(f"  {name}: {', '.join(str(x) for x in value)}")
+        else:
+            lines.append(f"  {name}: {value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)}")
+    refs = [ref_text(r) for r in (thaw(result.get("refs")) or ())
+            if isinstance(r, Mapping) and r.get("type") != "file" and r.get("value")]
+    if refs:
+        lines.append(f"  refs: {', '.join(refs)}")
+    return lines
+
+
 def yield_lines(yielded: Mapping[str, Any], resumed: bool, info: Optional[Mapping[str, Any]] = None) -> List[str]:
-    """The return of a ``yield`` (``core.items.yield_return``), by child key, each ``{summary, refs, form}``
-    under the child headline. Fresh runs get full prompts and choices."""
+    """The return of a ``yield`` (``core.items.yield_return``), compactly by child key (no raw JSON)."""
     yielded, info = thaw(yielded) or {}, thaw(info) or {}
-    children, shown = info.get("children") or {}, {}
-    for key, result in yielded.items():
-        child = children.get(key) or {}
-        fields = ("title",) if resumed else ("input_prompt", "choices")
-        head = {k: child[k] for k in fields if child.get(k)}
-        shown[key] = {**head, **result}
+    children = info.get("children") or {}
     yid = f" ({info['id']})" if info.get("id") else ""
-    out = [f"Your yield{yid} is done. Results by child key:" if resumed else
-           f"Earlier in this item, in a session you do not have, you yielded sub-items{yid}. They are done. "
-           "Results by child key:", "",
-           json.dumps(shown, indent=2, ensure_ascii=False) if shown else "(none: no sub-item returned a result)"]
+    header = (f"Yield{yid} done:" if resumed else
+              f"Earlier in this item (new session), yielded sub-items{yid} finished:")
+    out = [header]
+    if not yielded:
+        out.append("(none: no sub-item returned a result)")
+    else:
+        for key, result in yielded.items():
+            if isinstance(result, Mapping):
+                out.extend(_return_entry_lines(key, result, child=children.get(key), resumed=resumed))
+            else:
+                out.append(f"- `{key}`: {result}")
     if info.get("omitted"):
         out += ["", "Not listed: intermediate steps of a sub-item's chain, and sub-items dropped other than by a person."]
     for flag, note in _data("yield_notes.yaml").items():
@@ -434,23 +477,40 @@ def frozen_lines(before: Any) -> List[str]:
 
 
 def handoff_lines(handoff: Any, delegated: Any) -> List[str]:
-    """What a delegation hands the run (``core.items.handoff_return``): for the item served, its delegate's
-    halting verdict (or that the delegate blocked); for a delegate, the new report and its upstream."""
+    """What a delegation hands the run (``core.items.handoff_return``), compactly without raw JSON."""
     handoff = thaw(handoff)
     if delegated:
         return [f"`{delegated}` reported again. Judge the work as it is now: see `<materials>`."]
-    out = ["Your report was not accepted yet. What came back, as {item: {summary, refs, form}}:", "",
-           json.dumps(handoff, indent=2, ensure_ascii=False), ""]
-    if any(isinstance(v, Mapping) and v.get("blocked") for v in (handoff or {}).values()):
-        return out + ["Items marked \"blocked\": true could not be completed (reason = why): report again to have it "
-                      "run once more, or report `--blocked`."]
-    return out + ["Fix what it found within your item, verify again, then report."]
+    any_blocked = any(isinstance(v, Mapping) and v.get("blocked") for v in (handoff or {}).values())
+    header = ("Your report was not accepted yet. Items marked blocked could not be completed — report again to "
+              "have them run once more, or report `--blocked`:" if any_blocked else
+              "Your report was not accepted yet. Fix what it found within your item, verify again, then report:")
+    out = [header]
+    for key, result in (handoff or {}).items():
+        if isinstance(result, Mapping):
+            out.extend(_return_entry_lines(key, result, resumed=True))
+        else:
+            out.append(f"- `{key}`: {result}")
+    return out
 
 
 def _returned(ctx: RunContext, returns: Any) -> None:
-    """Record the reports a handoff or yield return inlines, by item: summary and form, not the body."""
-    ctx.disclosed.extend({"item": key, "level": "summary"} for key, value in (thaw(returns) or {}).items()
-                         if isinstance(value, Mapping) and value.get("summary"))
+    """Record the reports and attached files a handoff or yield return inlines."""
+    latest: Dict[str, str] = {}
+    for entry in (ctx.board_state or {}).get("entries") or ():
+        if entry.get("action") == "REPORT" and entry.get("item") and entry.get("id"):
+            latest[str(entry["item"])] = str(entry["id"])
+    for key, value in (thaw(returns) or {}).items():
+        if not isinstance(value, Mapping):
+            continue
+        rid = value.get("report") or latest.get(str(key))
+        if value.get("summary") or rid:
+            row: Dict[str, Any] = {"item": key, "level": "summary"}
+            if rid:
+                row["report"] = rid
+            ctx.disclosed.append(row)
+        for ref in attached_files(value):
+            ctx.disclosed.append({"ref": ref, "level": "line", "item": key})
 
 
 def _continuation_blocks(ctx: RunContext, work: Mapping[str, Any], *, handoff: Optional[List[str]] = None) -> List[str]:
@@ -475,6 +535,10 @@ def _changes_lines(ctx, work, transfer):
     from .context import covered_ids
     covered = covered_ids(ctx, work)
     messages = [m for m in delta["messages"] if m["id"] not in covered]
+    if ctx.resume and not ctx.compacted:
+        messages = [m for m in messages
+                    if not (m.get("item") == ctx.item and m.get("action") in ("REPORT", "YIELD"))
+                    and not (m.get("action") == "ITEM" and not m.get("refs"))]
     if not messages:
         return [], []
     try:
@@ -518,8 +582,7 @@ def _context_lines(ctx: RunContext, work: Mapping[str, Any], indexed: Iterable[s
     return ["Decisions and human input:" if work.get("worker_view") else "Task index:", *lines]
 
 
-def material_blocks(ctx: RunContext, work: Mapping[str, Any], note: Iterable[str] = (),
-                    noted: Optional[Mapping[str, str]] = None) -> List[str]:
+def material_blocks(ctx: RunContext, work: Mapping[str, Any], note: Iterable[str] = ()) -> List[str]:
     """The ``<materials>`` block of ``work``: ``note``, decisions or task index, catch-up changes and the
     list of what there is to read, under one row budget. Woken over budget, a director only closes the
     task: titles and the list, no bodies."""
@@ -547,9 +610,10 @@ def material_blocks(ctx: RunContext, work: Mapping[str, Any], note: Iterable[str
     reserved = sum(l.startswith(("- ", "### ")) for l in [*changes, *_context_lines(ctx, full, indexed)])
     listed = manifest_lines(ctx.home, ctx.project, ctx.task, full,
                             lambda entry: step_output_lines(entry, ""),
-                            own=not ctx.resume or ctx.compacted, increment=ctx.increment, seen=ctx.seen if ctx.resume else None,
+                            own=not ctx.resume or ctx.compacted, increment=ctx.increment,
+                            seen=ctx.seen if ctx.resume and not ctx.compacted else None,
                             disclosed=ctx.disclosed, budget=not ctx.rebuild, inline=0 if over else None,
-                            preview=ctx.preview, ruling_lines=guidance, reserved=reserved, indexed=indexed, noted=noted)
+                            preview=ctx.preview, ruling_lines=guidance, reserved=reserved)
     blocks = []
     if guidance and not over:
         source = ruling or work.get("retry_note") or {}
@@ -574,25 +638,21 @@ def worker_prompt(ctx: RunContext) -> str:
     if ctx.resume and not ctx.compacted:  # a compacted session gets the whole item again, below
         cont = _continuation_blocks(ctx, work, handoff=handoff)
         if cont:  # what it waits for stays listed, with or without an increment: the full diffs are the fallback
-            cont += frozen
             found = any(failed(v) for v in (thaw(work.get("handoff")) or {}).values())
             listed = (material_blocks(ctx, work) if work.get("after") or ctx.increment or found or work.get("transfer")
                       else _context_blocks(ctx, work))
+            rulings = [b for b in listed if b.startswith("<ruling")]
+            materials = [b for b in listed if not b.startswith("<ruling")]
             if work.get("transfer") and (handoff or yielded is not None):
                 assignment = xml_section("assignment", f"Continue item `{ctx.item}`.", task=ctx.task,
                                          item=ctx.item, role=ctx.role)
-                return "\n\n".join([assignment] + listed + cont)
-            return "\n\n".join(cont + listed)
+                return "\n\n".join([assignment] + rulings + cont + frozen + materials)
+            return "\n\n".join(rulings + cont + frozen + materials)
     inputs, outputs = _form_blocks(work)
     if not work.get("delegated"):
         _returned(ctx, work.get("handoff"))
     _returned(ctx, yielded)
-    # Only a new session opens with the notes: a resumed one already holds what they say.
-    notes = [] if ctx.resume else thaw(work.get("handoff_note")) or []
-    # An item the catch-up rows report is told there and in materials: no note repeats it.
-    caught = {m.get("item") for m in ((thaw(work.get("transfer")) or {}).get("changes") or {}).get("messages") or ()}
-    notes = [n for n in notes if n["action"] != "REPORT" or n["item"] == work.get("item") or n["item"] not in caught]
-    blocks = _untrusted(("handoff_note", ["\n".join(n["text"] for n in notes)] if notes else [])) + inputs + frozen
+    blocks = inputs + frozen
     task = work.get("task") or ctx.board_state or {}
     if not ctx.resume or ctx.compacted:
         title = task.get("title")
@@ -604,13 +664,16 @@ def worker_prompt(ctx: RunContext) -> str:
         for brief in work["reviewed_briefs"]:
             lines.extend([f"{brief['key']} ({brief['role']})", brief["input_prompt"]])
         blocks.append(xml_section("reviewed_briefs", lines, untrusted=True))
-    blocks += material_blocks(ctx, work, noted={n["id"]: n["title"] for n in notes if n["action"] == "REPORT"})
-    blocks += outputs + _untrusted(
+    focus = _untrusted(
         # A delegate's fresh run reads what it judges in materials.
         ("handoff_return", handoff if handoff and not work.get("delegated") else []),
         ("person_reply", reply_lines(work.get("reply"), False, ctx)),
         # A compacted session is the one that yielded: it is not told it does not have it.
         ("yield_return", yield_lines(yielded, ctx.compacted, work.get("yield_info")) if yielded is not None else []))
+    listed = material_blocks(ctx, work)
+    rulings = [b for b in listed if b.startswith("<ruling")]
+    materials = [b for b in listed if not b.startswith("<ruling")]
+    blocks = blocks + rulings + focus + materials + outputs
     return read_prompt("step_task.md").format(task=ctx.task, role=ctx.role, item=ctx.item or work.get("item"),
                                               details="\n\n".join(blocks))
 
@@ -638,8 +701,9 @@ def _spend_line(spend: Mapping[str, Any]) -> str:
     return f"Spend: {_money(spend.get('cost_usd') or 0.0)}" + (f" of {_money(cap)}" if cap is not None else " (no budget set)")
 
 
-def _changed_items_lines(work: Mapping[str, Any], me: Optional[str]) -> List[str]:
-    by_key = {it.get("key"): it for it in thaw(work.get("items") or []) if it.get("key") != me}
+def _changed_items_lines(work: Mapping[str, Any], me: Optional[str], exclude: Iterable[str] = ()) -> List[str]:
+    skipped = set(exclude)
+    by_key = {it.get("key"): it for it in thaw(work.get("items") or []) if it.get("key") != me and it.get("key") not in skipped}
     delta = [by_key[k] for k in thaw(work.get("changed") or []) if k in by_key]
     if not delta:
         return []
@@ -671,10 +735,10 @@ def _director_blocks(ctx: RunContext, work: Mapping[str, Any], *middle: Tuple[st
         person = reply_lines(reply, False, ctx) if reply else []
     blocks += _untrusted(("task_items", [l for l in item_lines if l]),
                          ("person_reply", person))
-    blocks += material_blocks(ctx, work)
     if work.get("yielded") is not None:
         _returned(ctx, work["yielded"])
         blocks += _untrusted(("yield_return", yield_lines(work["yielded"], False, work.get("yield_info"))))
+    blocks += material_blocks(ctx, work)
     return blocks + inputs + outputs
 
 
@@ -730,11 +794,13 @@ def director_prompt(ctx: RunContext) -> str:
     why = thaw(work.get("why")) or {}
     if why.get("kind") == "message" or (reply and reply.get("text") and reply.get("pending")):
         return _director_reply_prompt(ctx, work, reply or {})
-    kind: str = why.get("kind") or "start"
+    kind: str = why.get("kind") or ("yield_return" if work.get("yielded") is not None else "start")
     final = bool(work.get("final")) or kind == "over_budget"
     data = _data("planner", "wake.yaml")
     guides = why.get("guides") or []
-    wake = [f"Why you were started ({kind}): {data['why'].get(kind, '')}".rstrip()]
+    wake: List[str] = []
+    if kind != "yield_return":
+        wake.append(f"Why you were started ({kind}): {data['why'].get(kind, '')}".rstrip())
     if why.get("scope") and kind == "thread_reply":
         wake.append(f"Thread: `{why['scope']}` (add its steps with parent `{why['scope']}`)")
     elif why.get("scope") or why.get("scopes"):
@@ -759,16 +825,20 @@ def director_prompt(ctx: RunContext) -> str:
         spend = work.get("spend") or {}
         if final or kind == "over_budget" or spend.get("max_cost_usd") is not None:
             wake.append(_spend_line(spend))
+        yield_block: List[str] = []
+        yield_keys: List[str] = []
+        if work.get("yielded") is not None:
+            yield_keys = list((thaw(work["yielded"]) or {}).keys())
+            _returned(ctx, work["yielded"])
+            yield_block = _untrusted(("yield_return", yield_lines(work["yielded"], True, work.get("yield_info"))))
         blocks = [
             xml_section("assignment", f"Direct blast task {ctx.task}: you run its {role} item `{me}` ({kind}).",
                         task=ctx.task, item=me, role=role, kind=kind),
-            xml_section("wake_reason", wake, untrusted=True, kind=kind),
-            *_untrusted(("changed_items", _changed_items_lines(work, me))),
+            *_untrusted(("wake_reason", wake)),
+            *yield_block,
+            *_untrusted(("changed_items", _changed_items_lines(work, me, exclude=yield_keys))),
             *material_blocks(ctx, work),
         ]
-        if work.get("yielded") is not None:
-            _returned(ctx, work["yielded"])
-            blocks += _untrusted(("yield_return", yield_lines(work["yielded"], True, work.get("yield_info"))))
         if final:
             blocks.append(xml_section("turn_requirement", data["final"]))
         elif guides:

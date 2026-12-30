@@ -16,7 +16,7 @@ import re
 import shlex
 import tempfile
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Set, Tuple
 
 from ..core import ref_header, run_context
 from ..core.common import summary_text, summary_title
@@ -34,7 +34,6 @@ _FAILING = ("fail", "redesign")
 # Relevance, most relevant first.
 _INCREMENT, _CHANGED, _OWN, _UNCHANGED = range(4)
 _RULING, _OPEN, _PIN = -3, -2, -1
-_SHELF = _UNCHANGED + 1
 
 
 class _Row(NamedTuple):
@@ -187,8 +186,7 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
                    increment: Optional[Mapping[str, Any]] = None, seen: Optional[Set[Tuple[str, str]]] = None,
                    disclosed: Optional[List[Dict[str, Any]]] = None, budget: bool = True,
                    inline: Optional[int] = None, preview: bool = False,
-                   ruling_lines: Optional[List[str]] = None, reserved: int = 0,
-                   indexed: Iterable[str] = (), noted: Optional[Mapping[str, str]] = None) -> List[str]:
+                   ruling_lines: Optional[List[str]] = None, reserved: int = 0) -> List[str]:
     """The ``<materials>`` lines of ``work`` (``core.item_view.item_work``); [] when there is nothing to read.
 
     ``render`` gives a REPORT's full text (``prompting.step_output_lines``). ``own``: include what
@@ -196,10 +194,8 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
     ``seen``: what the resumed session read in full (``ledger.seen``); None shortens nothing.
     ``disclosed`` receives one record per row sent. ``budget`` False: no row is cut. ``inline``: the
     characters of bodies to put in the list (None: ``INLINE_CHARS``); 0 lists titles and commands only.
-    ``indexed``: ids of the catch-up rows shown, which the shelf does not repeat.
-    ``noted``: {REPORT id: summary title} of the reports ``<handoff_note>`` carries; their rows point there.
     ``reserved``: rows of the same ``<materials>`` block that others fill (catch-up, decisions); they share
-    the ``MANIFEST_ROWS`` budget, so the shelf is cut first and required rows never."""
+    the ``MANIFEST_ROWS`` budget, so required rows are never cut."""
     work = thaw(work)
     refs = _Refs(home, project, task, preview=preview)
     if refs.virtual is not None and increment and increment.get("text"):
@@ -207,6 +203,8 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
     rows: List[_Row] = []
     listed: set = set()
     known = seen or set()
+    disclosed_reports = {r.get("report") for r in (disclosed or ()) if r.get("report")}
+    disclosed_refs = {r.get("ref") for r in (disclosed or ()) if r.get("ref")}
 
     def add(rank: int, required: bool, source: str, change: str, summary: str, ref: str,
             shorten: bool = True, whole: bool = True, failing: bool = False, **facts: Any) -> None:
@@ -216,14 +214,13 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
         sent = {"ref": ref, "level": "line", **refs.fingerprint(ref), **facts}
         head = None
         if shorten and (ref, sent.get("sha")) in known:
-            text = f"- {source} | read in full earlier in this session | `blast bb ref {shlex.quote(ref)}`"
-        else:
-            size = refs.size(ref)
-            text = _row(source, change, summary, size, ref)
-            # only the change index row (the diff since the last review) may carry its body, and only under an explicit
-            # budget; reports and findings, failed or not, stay rows
-            if whole and sent.get("sha") and rank == _INCREMENT:
-                head = f"- {source} | {change} | {summary} | {size}"
+            return
+        size = refs.size(ref)
+        text = _row(source, change, summary, size, ref)
+        # only the change index row (the diff since the last review) may carry its body, and only under an explicit
+        # budget; reports and findings, failed or not, stay rows
+        if whole and sent.get("sha") and rank == _INCREMENT:
+            head = f"- {source} | {change} | {summary} | {size}"
         rows.append(_Row(rank, required, text, sent, head, failing))
 
     def report(entry: Mapping[str, Any], rank: int, change: str, who: str) -> None:
@@ -234,9 +231,7 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
         label = f"REPORT {rid}" if rid else "Item " + _one_line(key, 60)
         ref = refs.write(f"{file_stem(key)}.report.md", ref_header.document(label, title, body))
         if ref:
-            # the same summary once: the row keeps its ref and command
-            carried = rid in (noted or {}) and _one_line((noted or {})[rid]) == title
-            add(rank, True, head, change, "see handoff_note" if carried else title, ref, failing=failed(entry), item=key,
+            add(rank, True, head, change, title, ref, failing=failed(entry), item=key,
                 **({"report": rid} if rid else {}))
         else:  # no file to point at: keep the content in the prompt
             rows.append(_Row(rank, True, "\n".join([f"- {head} | {change} | {title}"] + ["    " + l for l in body.splitlines()[1:]]),
@@ -247,7 +242,7 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
         rid = entry.get("report")
         if (transfer.get("dispositions") or {}).get(rid) in ("verified", "deferred"):
             return  # Keep the settled report on the shelf, even for its original author.
-        if (rid or not mine) and rid not in focused:
+        if (rid or not mine) and rid not in focused and rid not in disclosed_reports:
             report(entry, rank, change, who)
         if diff_line(git):
             add(rank, True, f"{who} diff", change, _diff_summary(git), git["diff_ref"])
@@ -260,6 +255,8 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
     def attach(entry: Mapping[str, Any], rank: int, change: str, source: str) -> None:
         bad = failed(entry)
         for ref in attached_files(entry):
+            if ref in disclosed_refs:
+                continue
             if refs.path(ref):  # an agent-written file is always listed
                 add(rank, True, source, change, refs.head(ref), ref, failing=bad)
 
@@ -276,6 +273,8 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
         if rid and rid in ((work.get("retry_note") or {}).get("retry"), (work.get("reply") or {}).get("reply")):
             continue
         ruling = rank == _RULING
+        if not ruling and rid and rid in disclosed_reports:
+            continue
         reason = "Current ruling" if ruling else "Open finding"
         detail = summary_text(entry.get("summary")) or entry.get("text") or entry.get("reason") or ""
         if entry.get("prompt") and entry["prompt"] != detail:
@@ -291,6 +290,8 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
                          {"level": "summary", "item": entry.get("item"), "report": rid}))
         if isinstance(field, Mapping) and field.get("type") == "file" and field.get("value"):
             ref = field["value"]
+            if not ruling and ref in disclosed_refs:
+                continue
             if refs.path(ref):
                 add(rank, True, reason, "direct evidence", refs.head(ref), ref, shorten=False)
             else:
@@ -305,11 +306,6 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
     if increment:
         add(_INCREMENT, True, "cumulative diff", "since your last review", _diff_summary(increment), increment["ref"],
             shorten=False, **({"base": increment["base"]} if increment.get("base") else {}))
-
-    # A failed delegate is not among what the item waits for: its findings come with the handoff.
-    for key, value in (work.get("handoff") or {}).items():
-        if failed(value):
-            attach(value, _CHANGED, "what it found", f"`{key}` findings")
 
     me = work.get("item")
     changed = set(work.get("changed") or ())
@@ -326,6 +322,8 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
         elif key in changed:
             rank, change = _CHANGED, "changed since your last run"
         else:
+            if seen is not None and not work.get("delegated") and not increment:
+                continue
             rank, change = _UNCHANGED, "unchanged since your last run"
         outputs(entry, rank, change, f"`{key}`")
 
@@ -334,37 +332,6 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
         if work.get("own_git"):
             previous["git"] = work["own_git"]
         outputs(previous, _OWN, "your previous turn", "your own", mine=True)
-
-    # Older reports are immutable board messages. Refer to them directly instead of
-    # overwriting the latest per-item .report.md or inlining historical failures.
-    reported = focused | {row.sent.get("report") for row in rows if row.sent}
-    reported.update(indexed)
-    seen_tests = set()
-    skipped = 0
-    for entry in transfer.get("shelf") or ():
-        if len(rows) + reserved >= MANIFEST_ROWS:
-            # History sorts last, even on a rebuild. Avoid hashing files that
-            # cannot be shown, particularly old diffs from large branches.
-            skipped += 1
-            continue
-        key, rid = entry.get("item"), entry.get("report") or entry.get("id")
-        source = f"`{key}`"
-        if rid and rid not in reported:
-            reported.add(rid)
-            title = _one_line(summary_title(entry.get("summary")) or entry.get("text"))
-            rows.append(_Row(_SHELF, False, f"- {source} | same branch | {title} | `blast bb ref {rid}`",
-                             {"level": "line", "item": key, "report": rid}))
-        git = entry.get("git") or {}
-        if diff_line(git) and refs.path(git["diff_ref"]):
-            add(_SHELF, False, source, "branch diff", _diff_summary(git), git["diff_ref"], whole=False)
-        if key and key not in seen_tests:
-            seen_tests.add(key)
-            tests = refs.tests(key)
-            if tests and tests not in listed:
-                add(_SHELF, False, source, "branch tests", _tests_summary(refs, tests), tests, whole=False)
-        for ref in attached_files(entry):
-            if ref not in listed and refs.path(ref):
-                add(_SHELF, False, source, "branch file", refs.head(ref), ref, whole=False)
 
     if not rows:
         return []
@@ -390,9 +357,8 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
         if transfer:
             label = ("Current scope" if r.rank == _RULING else
                      "Required for this handoff" if r.rank < _INCREMENT else
-                     "Branch history (on demand)" if r.rank == _SHELF else
-                     "Changes since your last review" if increment else
-                     "Current outputs (no verified review baseline)")
+                     "Current outputs" if not increment else
+                     "Changes since your last review")
             if section != label:
                 out.append(label)
                 section = label
@@ -401,8 +367,6 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
             disclosed.append(r.sent)
     if omitted:
         out.append(f"{omitted} more not listed: see `blast bb refs` (full text: `blast bb ref <path>`).")
-    if skipped:
-        out.append(f"{skipped} more not listed: see `blast bb refs` (full text: `blast bb ref <path>`).")
     bodies = ("A row marked `full text below` carries the whole file: do not read it again. Read the others "
               "as you need them." if inlined else "Bodies are not included here: read the ones you need.")
     return [f"What to read for this run, most relevant first (source | change | summary | size | command). {bodies}"] + out

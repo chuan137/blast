@@ -119,17 +119,17 @@ def test_a_long_agent_text_with_a_header_is_listed_by_its_header_alone(e):
 
 
 def test_an_inline_budget_never_puts_a_body_in_the_prompt_even_for_failed_findings(e, monkeypatch):
-    """Failed-review findings and new upstream reports stay rows, however large INLINE_CHARS is."""
+    """Failed-review findings and new upstream reports stay pointers, however large INLINE_CHARS is."""
     from blast.core.ref_header import document
     monkeypatch.setattr(manifest, "INLINE_CHARS", 8000)
     _report(e, "audit", "Audit is clean.")
     doc = document("Review findings", "Two checks fail", "BODY-" + "y" * 400)
     (e.refs_dir("t1") / "review.md").write_text(doc)
     handoff = {"impl": {"summary": {"title": "Fail."}, "refs": [], "form": {
-        "verdict": "fail", "findings": {"type": "file", "value": "refs/t1/review.md"}}}}
+        "verdict": "fail", "findings": {"type": "file", "value": "refs/t1/review.md",
+                                        "preview": "Review findings — Two checks fail"}}}}
     out = _prompt(e, "check", handoff=handoff)
-    row = next((l for l in out.splitlines() if l.startswith("- `impl` findings")), "")
-    assert "Review findings — Two checks fail" in row and "`blast bb ref refs/t1/review.md`" in row, row
+    assert "Review findings — Two checks fail" in out and "`refs/t1/review.md`" in out
     assert "`blast bb ref refs/t1/audit.report.md`" in out
     assert "BODY-" not in out and "audit notes" not in out and "full text below" not in out
 
@@ -221,7 +221,7 @@ def test_a_resumed_review_without_an_increment_still_lists_the_full_diff(e):
     after = [{"item": "impl", "report": "t1.9", "summary": {"title": "Swapped."},
               "git": {"files": ["a.py"], "added": 1, "deleted": 0, "diff_ref": "refs/t1/impl.diff"}}]
     out = _prompt(e, "check", resume=True, after=after, yielded={}, delegated=None, handoff=None)
-    assert "Your yield" in out and "`blast bb ref refs/t1/impl.diff`" in out
+    assert "Yield done:" in out and "`blast bb ref refs/t1/impl.diff`" in out
 
 
 def test_a_worker_does_not_list_a_directors_decision_reports(e):

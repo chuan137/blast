@@ -63,7 +63,7 @@ def test_failed_findings_are_never_inlined_only_listed(e, monkeypatch):
         ctx = _ctx(e, _work(e, handoff=_failed_handoff()), resume=resume)
         out = worker_prompt(ctx)
         assert not _full(ctx) and FINDINGS.strip() not in out, resume
-        assert "`blast bb ref refs/t1/review.md`" in out and "`blast bb ref refs/t1/up.report.md`" in out, resume
+        assert "`refs/t1/review.md`" in out and "`blast bb ref refs/t1/up.report.md`" in out, resume
 
 
 def test_a_body_over_the_budget_is_not_cut(e, monkeypatch):
@@ -165,21 +165,11 @@ def test_handoff_scope_and_direct_evidence_precede_changes_and_history(e, monkey
         if not resume:
             assert preview == out
         assert out.index("Limit this pass") < out.index("Open finding t1.6") < out.index("Check restored")
-        # the upstream row; a fresh run's summary of it is in the handoff note at the top
-        assert out.index("Check restored") < out.index("`up` REPORT ") < out.index("Past result")
+        assert out.index("Check restored") < out.index("`up` REPORT ")
         assert out.count("Upstream done.") == 1
         assert "t1.4 deferred" in out and "not for this turn" not in out
-        assert "missing" in out and len([row for row in ctx.disclosed if row.get("ref") == "refs/t1/old.txt"]) == 1
+        assert "missing" in out and "Past result" not in out
         assert not _full(ctx) and "full text below" not in out and FINDINGS.strip() not in out
-
-
-def test_branch_history_cannot_overwrite_the_current_report_or_fill_the_prompt(e, monkeypatch):
-    monkeypatch.setattr(manifest, "MANIFEST_ROWS", 2)
-    shelf = [{"item": "up", "report": f"t1.{idx}", "summary": {"title": f"Historical {idx}"}}
-             for idx in range(50, 20, -1)]
-    out = worker_prompt(_ctx(e, _work(e, transfer={"shelf": shelf})))
-    assert "Historical 50" in out and "Historical 49" not in out and "29 more not listed" in out
-    assert "Upstream done." in (e.refs_dir("t1") / "up.report.md").read_text()
 
 
 def test_change_index_prioritizes_latest_and_protects_section_boundaries(e):

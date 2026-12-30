@@ -140,7 +140,7 @@ def test_upstream_results_and_yield_returns_share_one_shape():
     shape = {"summary": {"title": "Found.", "points": []}, "refs": [{"type": "record", "value": "t1.1"}],
              "form": {"findings": "f"}}
     assert item_result(t, "a") == shape and branch_returns(t, "c") == {"a": shape}
-    assert "Results by child key:" in "\n".join(yield_lines(branch_returns(t, "c"), True))
+    assert "Yield done:" in "\n".join(yield_lines(branch_returns(t, "c"), True))
 
 
 # -- planner reply turns (docs/design/interactive-planner.md §4) -------------------------------------
@@ -297,8 +297,8 @@ def test_continuation_prompts(e, resume, reported, handoff):
     out = _continuing(e, resume, reported, handoff)
     assert "<turn_action>" not in out and "Try LRU" in out and "Keep going." in out
     assert ("<handoff_return>" in out) == handoff
-    assert ("Measure it." in out) == (not resume) and ('"choices"' in out) == (not resume)
-    assert ("Your yield (t1.9) is done." in out) == resume
+    assert ("Measure it." in out) == (not resume) and ("choices: verdict=[pass/fail]" in out) == (not resume)
+    assert ("Yield (t1.9) done:" in out) == resume
     assert ("Pick a cache" in out) == (not resume)
     assert ("<input_prompt>" in out) == (not resume)
     if resume:
@@ -550,3 +550,126 @@ def test_an_empty_index_adds_no_prompt_content_even_when_switched_on(tmp_path, b
     _indexed_home(off_empty, memory=False, switch=False)
     assert _system_of(builder, on_empty) == _system_of(builder, off_empty)
     assert "e_index_redis" not in _system_of(builder, on_empty)
+
+
+def test_t229_seat5_resumed_implementer_focus_first_no_duplicates(tmp_path):
+    """Regression (t229 seat-5): ruling + handoff_return precede materials, no raw JSON, no 3x finding
+    duplication, no self-report / wake-shell / unchanged upstream / branch history / double omitted."""
+    from pathlib import Path
+    from blast.agents.prompting import worker_prompt
+    from blast.agents.runner import RunAssignment, RunContext
+    from blast.core.ref_header import document
+    from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
+
+    eng = bound_engine(str(tmp_path), embedder=FakeEmbedder())
+    roles = {EXPLORER: RoleTraits(), "implementer": RoleTraits(), "reviewer": RoleTraits(),
+             "planner": RoleTraits(directs="planned")}
+    eng.declare_task("t229", title="Lead seat", auto=True)
+    eng.add_items("t229", [
+        Item("seat-red", "Red tests", EXPLORER),
+        Item("seat", "Implement seat", "implementer", after=("seat-red",)),
+        Item("mutex", "Implement mutex", "implementer"),
+        Item("lead-backbone/review", "Review", "reviewer"),
+    ], roles=roles)
+    refs = eng.refs_dir("t229")
+    refs.mkdir(parents=True, exist_ok=True)
+    (refs / "planner@6-1-notes.md").write_text(
+        document("seat 最后一次返工的范围与验收", "成员表保存失败时恢复任务设置", "BODY-NOTES"))
+    (refs / "lead-backbone_review-2-findings.md").write_text(
+        document("接管仍可能只完成一半", "本轮阻塞点是成员保存失败后的任务状态", "BODY-FINDINGS"))
+    (refs / "mutex.diff").write_text("diff --git a/a.py b/a.py\n+x\n")
+    (refs / "seat-red.diff").write_text("diff --git a/t.py b/t.py\n+y\n")
+
+    eng.report_item("t229", "seat-red", "5 red tests.", roles=roles, form={"findings": "red"})
+    eng.report_item("t229", "seat", "加入失败不再占席，可安全重试", roles=roles, form={"notes": "ok", "tests": "ok"})
+    eng.report_item("t229", "mutex", "席位消息现在校验关联工单", roles=roles, form={"notes": "ok", "tests": "ok"})
+    rev_id = eng.report_item("t229", "lead-backbone/review",
+                             "Fail: 成员文件写入失败时，加入命令报错，任务却已关闭内置 planner",
+                             roles=roles, form={"verdict": "fail", "findings": "refs/t229/lead-backbone_review-2-findings.md"})
+    state = eng.get_blackboard_state("t229")
+    ruling_rec = {"id": "t229.57", "item": "planner@6", "author": "claude-planner",
+                  "summary": {"title": "重试 seat 一次：恢复原 director 与席位状态", "points": ["只修这条失败路径"]},
+                  "form": {"notes": {"type": "file", "value": "refs/t229/planner@6-1-notes.md"}}}
+    open_rec = {"id": rev_id, "item": "lead-backbone/review",
+                "summary": {"title": "Fail: 成员文件写入失败时，加入命令报错，任务却已关闭内置 planner", "points": []},
+                "form": {"findings": {"type": "file", "value": "refs/t229/lead-backbone_review-2-findings.md"}}}
+    changes = {"from": "t229.1", "to": "t229.59", "scope": "lead-backbone", "messages": [
+        {"id": "t229.49", "item": "seat", "action": "REPORT", "summary": "加入失败不再占席，可安全重试", "refs": []},
+        {"id": "t229.52", "item": "mutex", "action": "REPORT", "summary": "席位消息现在校验关联工单",
+         "refs": [{"path": "refs/t229/mutex.diff", "summary": "6 files, +50/-9"}]},
+        {"id": rev_id, "item": "lead-backbone/review", "action": "REPORT",
+         "summary": "Fail: 成员文件写入失败时，加入命令报错，任务却已关闭内置 planner",
+         "refs": [{"path": "refs/t229/lead-backbone_review-2-findings.md", "summary": "接管仍可能只完成一半"}]},
+        {"id": "t229.56", "item": "planner@6", "action": "ITEM", "summary": "Unblock the task: lead-backbone", "refs": []},
+    ]}
+    shelf = [{"item": "old", "report": f"t229.{100 + i}", "summary": {"title": f"Old {i}"}} for i in range(20)]
+    base = item_work(items_of(state["entries"])["seat"], state)
+    work = RunAssignment(task="t229", cwd="/c", item="seat", work={
+        **base,
+        "ran_before": True,
+        "changed": ["mutex"],
+        "handoff": {"lead-backbone/review": {
+            "summary": {"title": "Fail: 成员文件写入失败时，加入命令报错，任务却已关闭内置 planner", "points": []},
+            "refs": [],
+            "form": {
+                "lang": "zh", "output_lang": "zh", "verdict": "fail", "fix_targets": ["seat"],
+                "findings": {"type": "file", "value": "refs/t229/lead-backbone_review-2-findings.md",
+                             "preview": "接管仍可能只完成一半 — 本轮阻塞点是成员保存失败后的任务状态", "chars": 458},
+            },
+        }},
+        "transfer": {"scope": "lead-backbone", "owner": "implementer", "ruling": ruling_rec, "ruling_id": "t229.57",
+                     "open": [open_rec], "dispositions": {rev_id: "still_open"}, "changes": changes, "shelf": shelf},
+    }).work
+    ctx = RunContext(home=Path(eng.root), project=TEST_PROJECT, task="t229", role="implementer", author="a", cwd="/c",
+                     work=work, session_id="s", resume=True, item="seat", board_state=state, seen=set())
+    out = worker_prompt(ctx)
+    assert out.index("<ruling") < out.index("<handoff_return>") < out.index("<materials")
+    assert out.count("Fail: 成员文件写入失败时，加入命令报错，任务却已关闭内置 planner") == 1, out
+    assert '"verdict"' not in out and "output_lang" not in out and "lang:" not in out
+    assert "加入失败不再占席，可安全重试" not in out
+    assert "Unblock the task: lead-backbone" not in out
+    assert "seat-red" not in out
+    assert "Branch history" not in out and "Old 0" not in out
+    assert out.count("席位消息现在校验关联工单") == 1
+    assert out.count("more not listed") <= 1
+
+
+def test_t228_cleanup_resumed_planner_yield_return_no_bogus_start(tmp_path):
+    """Regression (t228 cleanup): resumed flow planner returning from yield gets no bogus kind='start',
+    compact yield_return before materials, and no duplicate returned child in changed_items/materials."""
+    from pathlib import Path
+    from blast.agents.prompting import director_prompt
+    from blast.agents.runner import RunAssignment, RunContext
+    from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
+
+    eng = bound_engine(str(tmp_path), embedder=FakeEmbedder())
+    roles = {"planner": RoleTraits(directs="planned"), "human": RoleTraits()}
+    eng.declare_task("t228", title="Cleanup", auto=True)
+    eng.add_items("t228", [Item("cleanup", "Cleanup", "planner", flow_id="f1")], roles=roles, from_handler=True)
+    eng.yield_items("t228", "cleanup", [Item("cleanup-ask", "是否保留上次对话？", "human")], roles=roles)
+    eng.report_item("t228", "cleanup-ask", "reopen: restore", roles=roles)
+    state = eng.get_blackboard_state("t228")
+    base = item_work(items_of(state["entries"])["cleanup"], state)
+    work = RunAssignment(task="t228", cwd="/c", item="cleanup", work={
+        **base,
+        "changed": ["cleanup-ask"],
+        "spend": {"cost_usd": 17.26, "max_cost_usd": 25.0},
+        "yielded": {
+            "cleanup-ask": {
+                "summary": {"title": "reopen: restore", "points": []}, "refs": [],
+                "form": {"reopen": "restore", "finish": "check-then-merge", "lang": "zh", "output_lang": "zh"},
+            }
+        },
+        "yield_info": {"id": "t228.52", "omitted": False, "children": {"cleanup-ask": {"title": "是否保留上次对话？"}}},
+    }).work
+    ctx = RunContext(home=Path(eng.root), project=TEST_PROJECT, task="t228", role="planner", author="a", cwd="/c",
+                     work=work, session_id="s", resume=True, item="cleanup", board_state=state, seen=set())
+    out = director_prompt(ctx)
+    assert "The task has no items yet." not in out
+    assert 'kind="start"' not in out and 'kind="yield_return"' in out
+    assert "<yield_return>" in out
+    assert '"reopen"' not in out and "output_lang" not in out
+    assert "reopen: restore" in out and "finish: check-then-merge" in out
+    assert "<changed_items>" not in out
+    if "<materials" in out:
+        assert out.index("<yield_return>") < out.index("<materials")

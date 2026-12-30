@@ -89,10 +89,10 @@ def test_only_a_resumed_prompt_shortens_what_the_session_read(board):
     worker_prompt(first)
     seen = {(r["ref"], r["sha"]) for r in first.disclosed if "ref" in r}
     out = worker_prompt(_ctx(eng, resume=True, seen=seen))
-    row = next(l for l in out.splitlines() if l.startswith("- `up` REPORT"))
-    assert row.split(" | ")[1:] == [OMITTED, "`blast bb ref refs/t1/up.report.md`"]
+    assert "refs/t1/up.report.md" not in out and OMITTED not in out
     for resume, known in ((False, seen), (False, None), (True, None)):
-        assert OMITTED not in worker_prompt(_ctx(eng, resume=resume, seen=known)), (resume, known)
+        got = worker_prompt(_ctx(eng, resume=resume, seen=known))
+        assert "refs/t1/up.report.md" in got and OMITTED not in got, (resume, known)
     changed = [{**_work(eng)["after"][0], "summary": {"title": "Upstream changed."}}]
     assert "Upstream changed." in worker_prompt(_ctx(eng, resume=True, seen=seen, after=changed))
 
@@ -167,7 +167,7 @@ def test_a_session_that_cannot_be_resumed_is_rebuilt_in_full(board, tmp_path):
     eng.report_item("t1", "try", "The child's answer.", roles=ROLES, form={"findings": "a"})
     assert run()["resumed"] is True
     for ref in ("up.report.md", "design.md"):
-        assert f"{OMITTED} | `blast bb ref refs/t1/{ref}`" in seen[-1][1]
+        assert f"refs/t1/{ref}" not in seen[-1][1]
     assert "Check the expiry policy." not in seen[-1][1]
     eng.yield_items("t1", "work", [Item("again", "Again", EXPLORER)], roles=ROLES, author="claude-explorer")
     eng.report_item("t1", "again", "The second answer.", roles=ROLES, form={"findings": "b"})

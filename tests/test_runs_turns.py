@@ -466,7 +466,7 @@ print(json.dumps({"session_id": sys.argv[1], "total_cost_usd": 0.01}))
     assert second["outcome"] == "ok" and second["resumed"] is True and second["session_id"] == first["session_id"]
     resume, sid, prompt = seen[-1]
     assert resume is True and sid == first["session_id"]
-    assert '"try-a"' in prompt and "A is fine" in prompt
+    assert "`try-a`" in prompt and "A is fine" in prompt
     started = [e for e in _state(engine, tid)["entries"] if e["action"] == AGENT_STARTED if e["item"] == "work"][-1]
     assert started["work"] == {"kind": "item", "yielded": ["try-a"]}
     from blast.harness.runs import attempts_for_item
@@ -526,7 +526,7 @@ def test_a_reply_and_a_yield_return_resume_one_turn_with_both(tmp_path, engine, 
     tid, first, seen = _yield_and_reply(tmp_path, engine, project_root, queued=queued)
     resume, sid, prompt = seen[-1]
     assert resume is True and sid == first
-    assert '"try-a"' in prompt and "A is fine" in prompt and "Also check B." in prompt
+    assert "`try-a`" in prompt and "A is fine" in prompt and "Also check B." in prompt
     assert prompt.index("A is fine") < prompt.index("Also check B.")  # causal order: return, then reply
     started = [e for e in _state(engine, tid)["entries"] if e["action"] == AGENT_STARTED and e["item"] == "work"][-1]
     assert started["work"]["yielded"] == ["try-a"] and started["work"]["reply"]
@@ -539,7 +539,7 @@ def test_a_fresh_reply_with_a_yield_return_starts_a_new_session_with_both(tmp_pa
     tid, first, seen = _yield_and_reply(tmp_path, engine, project_root, queued=queued, fresh=True)
     resume, sid, prompt = seen[-1]
     assert resume is False and sid != first
-    assert '"try-a"' in prompt and "A is fine" in prompt and "Also check B." in prompt
+    assert "`try-a`" in prompt and "A is fine" in prompt and "Also check B." in prompt
     started = [e for e in _state(engine, tid)["entries"] if e["action"] == AGENT_STARTED and e["item"] == "work"][-1]
     assert started["work"]["yielded"] == ["try-a"] and started["work"]["reply"] and started["resumed"] is False
 
@@ -573,7 +573,7 @@ print(json.dumps({"session_id": sys.argv[1], "total_cost_usd": 0.01}))
     assert "try-a" in yield_return(_state(engine, tid), "work")
     assert Scheduler(tmp_path, alive=DEAD).run_once(TEST_PROJECT, tid, spec, item="work")["outcome"] == "ok"
     resume, prompt = seen[-1]
-    assert resume is True and '"try-a"' in prompt and "A is fine" in prompt
+    assert resume is True and "`try-a`" in prompt and "A is fine" in prompt
     legacy_board(tmp_path)  # the resuming AGENT_STARTED's patch, without the field, still clears it
     t = _state(engine, tid)
     assert folded(t)["work"].get("yielding") is None and yield_return(t, "work") is None
