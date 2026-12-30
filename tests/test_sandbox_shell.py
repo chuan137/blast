@@ -138,6 +138,99 @@ def test_the_shell_policy_refuses_each_unsafe_grant(tmp_path, change, label):
         isolation.enforcement(replace(shell_policy(), **change), "codex")
 
 
+@pytest.mark.unit
+def test_project_venv_discovery_and_protected_path_rejection(tmp_path):
+    import sys
+
+    user_home = tmp_path / "user"
+    user_home.mkdir()
+    board = tmp_path / "board"
+    board.mkdir()
+    repo = tmp_path / "repo"
+    venv_bin = repo / ".venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    py_link = venv_bin / "python"
+    py_link.symlink_to(sys.executable)
+
+    found_bin, found_py, found_reads = isolation._project_venv(repo, (board,), user_home)
+    assert found_bin == venv_bin
+    assert found_py == (Path(sys.executable).resolve(),)
+    assert found_reads
+
+    # A hostile symlink pointing into BLAST_HOME must be skipped.
+    bad_repo = tmp_path / "bad_repo"
+    bad_bin = bad_repo / ".venv" / "bin"
+    bad_bin.mkdir(parents=True)
+    secret = board / "fake-python"
+    secret.write_text("#!/bin/sh\n")
+    (bad_bin / "python").symlink_to(secret)
+    assert isolation._project_venv(bad_repo, (board,), user_home) == (None, (), ())
+
+
+@pytest.mark.unit
+def test_safe_tool_paths_resolves_node_and_skips_protected(tmp_path, monkeypatch):
+    import shutil
+
+    user_home = tmp_path / "user"
+    user_home.mkdir()
+    board = tmp_path / "board"
+    board.mkdir()
+    node = shutil.which("node")
+    if node:
+        bins, _, dirs = isolation._safe_tool_paths((), (board,), user_home, explicit=(node,))
+        assert Path(node).resolve() in bins
+        assert Path(node).parent in dirs
+
+    custom_root = tmp_path / "custom-node"
+    custom_bin = custom_root / "bin"
+    custom_bin.mkdir(parents=True)
+    custom_node = custom_bin / "node"
+    custom_node.write_text("#!/bin/sh\n")
+    bins, reads, dirs = isolation._safe_tool_paths((), (board,), user_home, explicit=(str(custom_node),))
+    assert custom_node.resolve() in bins
+    assert custom_root.resolve() in reads
+    assert custom_bin in dirs
+
+    secret_dir = board / "bin"
+    secret_dir.mkdir()
+    secret_tool = secret_dir / "rg"
+    secret_tool.write_text("#!/bin/sh\n")
+    monkeypatch.setattr(isolation.shutil, "which", lambda name: str(secret_tool) if name == "rg" else None)
+    assert isolation._safe_tool_paths(("rg",), (board,), user_home) == ((), (), ())
+
+
+@pytest.mark.unit
+def test_srt_script_guidance_only_for_isolated_shell_roles(tmp_path):
+    from blast.agents.runtimes import ClaudeRuntime
+
+    def ctx_for(policy):
+        return RunContext(home=tmp_path / "home", project="p1", task="t1", role="explorer",
+                          author="a", cwd=str(tmp_path / "repo"), work={"kind": "item"},
+                          session_id="s1", resume=False, model="claude-sonnet-5-5", item="k",
+                          policy=policy)
+
+    srt_shell = run_policy(EXPLORER, runtime="claude", isolated=True)
+    claude_cmd = ClaudeRuntime().build_command(
+        ctx_for(srt_shell), prompt="go", system="base", tools="Read", allowed=[], hook={}, model="claude-sonnet-5-5")
+    sys_text = claude_cmd[claude_cmd.index("--append-system-prompt") + 1]
+    assert "$BLAST_SCRATCH" in sys_text and "direct ./script execution" in sys_text
+
+    codex_cmd = CodexRuntime().build_command(
+        ctx_for(shell_policy()), prompt="go", system="base", model="codex:gpt-6.3-astra")
+    assert any("developer_instructions=" in a and "$BLAST_SCRATCH" in a and "direct ./script execution" in a
+               for a in codex_cmd)
+
+    plain = run_policy(EXPLORER, runtime="claude", isolated=False)
+    plain_cmd = ClaudeRuntime().build_command(
+        ctx_for(plain), prompt="go", system="base", tools="Read", allowed=[], hook={}, model="sonnet")
+    assert "$BLAST_SCRATCH" not in plain_cmd[plain_cmd.index("--append-system-prompt") + 1]
+
+    no_shell = replace(shell_policy(), general_shell=False)
+    no_shell_cmd = CodexRuntime().build_command(
+        ctx_for(no_shell), prompt="go", system="base", model="codex:gpt-6.3-astra")
+    assert not any("direct ./script execution" in a for a in no_shell_cmd)
+
+
 # -- the Codex command --------------------------------------------------------------------
 
 @pytest.mark.unit

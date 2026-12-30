@@ -676,6 +676,40 @@ def test_explorer_shell_launch_allows_exactly_the_shell_classes(tmp_path, monkey
     assert set(review.started["sandbox_policy"]["process_allowlist"]) == set(allowed)
 
 
+@darwin
+def test_explorer_shell_launch_allows_project_venv_and_script_tools(tmp_path, monkeypatch):
+    review = Review(tmp_path, monkeypatch, role="explorer")
+    pilot(review)
+    venv_bin = review.repo / ".venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    venv_py = venv_bin / "python"
+    venv_py.symlink_to(sys.executable)
+    unsandboxed_srt(tmp_path, monkeypatch)
+    seen = {}
+
+    def popen(command, **kw):
+        seen.update(env=kw.get("env") or {}, config=json.loads(Path(command[3]).read_text()))
+        raise OSError("stop before launch")
+
+    monkeypatch.setattr(agent_runner, "run", functools.partial(agent_runner.run, popen=popen))
+    review.run(EXPLORER_MODEL)
+    allowed = set(seen["config"]["blastExecutables"])
+    assert str(Path(sys.executable).resolve()) in allowed
+    assert str(venv_py.resolve()) in allowed
+    node = shutil.which("node")
+    if node:
+        assert str(Path(node).resolve()) in allowed
+    for tool in ("rg", "jq"):
+        found = shutil.which(tool)
+        if found:
+            assert str(Path(found).resolve()) in allowed
+    for blocked in ("/usr/bin/open", "/usr/bin/curl", "/usr/bin/osascript", "/usr/bin/git"):
+        assert blocked not in allowed
+    path_parts = seen["env"]["PATH"].split(os.pathsep)
+    assert path_parts.index(str(venv_bin)) < path_parts.index("/usr/bin")
+    assert path_parts.index(str(Path(sys.executable).parent)) < path_parts.index("/usr/bin")
+
+
 # The probe table of the macOS sandbox, as an explorer's shell sees it. A row passes when its
 # command succeeds: the marker prints only then, so a refused write leaves no marker and no file.
 PROBE_TABLE = (

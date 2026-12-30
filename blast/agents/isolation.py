@@ -525,18 +525,98 @@ SHELLS = ("/bin/sh", "/bin/bash", "/bin/zsh", "/usr/bin/env")
 COREUTILS = ("cat", "ls", "cp", "mv", "mkdir", "rm", "touch", "head", "tail", "tr", "cut", "wc", "grep",
              "awk", "sed", "sort", "uniq", "find", "xargs", "diff", "dirname", "basename", "pwd", "sleep",
              "id", "echo", "date", "chmod", "ln", "test", "[", "tee", "stat", "file", "readlink", "realpath")
+SHELL_TOOLS = ("node", "rg", "jq")
 # /usr/bin/git is a shim that reads /var/select, which the sandbox refuses: only the real one runs.
 GIT_ROOT = Path("/Library/Developer/CommandLineTools/usr")
 
 
-def _shell_executables() -> Dict[str, Tuple[Path, ...]]:
+def _is_safe_grant(path: Path, protected: Tuple[Path, ...], user_home: Path) -> bool:
+    """Whether ``path`` can be granted read-only without exposing protected state or ``user_home``."""
+    return not user_home.is_relative_to(path) and not any(_overlaps(path, p) for p in protected)
+
+
+def _project_venv(cwd: Path, protected: Tuple[Path, ...],
+                  user_home: Path) -> Tuple[Optional[Path], Tuple[Path, ...], Tuple[Path, ...]]:
+    """Discover a safe project ``.venv`` Python interpreter and its read-only prefixes."""
+    venv = cwd / ".venv"
+    venv_bin = venv / "bin"
+    candidate = next((venv_bin / name for name in ("python", "python3") if (venv_bin / name).is_file()), None)
+    if candidate is None:
+        return None, (), ()
+    try:
+        resolved = candidate.resolve()
+    except OSError:
+        return None, (), ()
+    if not resolved.is_file() or not _is_safe_grant(resolved, protected, user_home):
+        return None, (), ()
+    extra_reads: List[Path] = []
+    prefix = resolved.parent.parent if resolved.parent.name == "bin" else resolved.parent
+    if _is_safe_grant(prefix, protected, user_home):
+        extra_reads.append(prefix)
+    cfg = venv / "pyvenv.cfg"
+    if cfg.is_file():
+        try:
+            for line in cfg.read_text(encoding="utf-8", errors="ignore").splitlines():
+                key, sep, value = line.partition("=")
+                if sep and key.strip() == "home" and value.strip():
+                    home_dir = Path(value.strip()).expanduser().resolve()
+                    if home_dir.is_dir():
+                        root = home_dir.parent if home_dir.name == "bin" else home_dir
+                        if _is_safe_grant(root, protected, user_home):
+                            extra_reads.append(root)
+                    break
+        except OSError:
+            pass
+    return venv_bin, (resolved,), tuple(dict.fromkeys(extra_reads))
+
+
+def _safe_tool_paths(names: Iterable[str], protected: Tuple[Path, ...], user_home: Path,
+                     *, explicit: Iterable[Optional[str]] = ()
+                     ) -> Tuple[Tuple[Path, ...], Tuple[Path, ...], Tuple[Path, ...]]:
+    """Resolve safe host executables (and non-system install prefixes) for SRT shell roles."""
+    raw_paths: List[str] = [p for p in explicit if p]
+    for name in names:
+        found = shutil.which(name)
+        if found:
+            raw_paths.append(found)
+    sys_roots = tuple(Path(p) for p in SYSTEM_READS)
+    binaries: List[Path] = []
+    extra_reads: List[Path] = []
+    bin_dirs: List[Path] = []
+    for raw in raw_paths:
+        raw_path = Path(raw)
+        try:
+            resolved = raw_path.resolve()
+        except OSError:
+            continue
+        if not resolved.is_file() or not _is_safe_grant(resolved, protected, user_home):
+            continue
+        binaries.append(resolved)
+        parent = raw_path.parent
+        try:
+            parent_resolved = parent.resolve()
+        except OSError:
+            parent_resolved = parent
+        if _is_safe_grant(parent_resolved, protected, user_home):
+            bin_dirs.append(parent)
+        if not any(resolved.is_relative_to(r) for r in sys_roots):
+            extra_reads.append(resolved)
+            if resolved.parent.name == "bin":
+                install_root = resolved.parent.parent
+                if (not any(install_root.is_relative_to(r) for r in sys_roots)
+                        and _is_safe_grant(install_root, protected, user_home)):
+                    extra_reads.append(install_root)
+    return tuple(dict.fromkeys(binaries)), tuple(dict.fromkeys(extra_reads)), tuple(dict.fromkeys(bin_dirs))
+
+
+def _shell_executables(extra_coreutils: Iterable[Path] = ()) -> Dict[str, Tuple[Path, ...]]:
     """The real paths of the shell classes that exist on this host (symbolic links resolved)."""
     def real(paths: Iterable[object]) -> Tuple[Path, ...]:
         found = (Path(str(p)).resolve() for p in paths if Path(str(p)).is_file())
         return tuple(dict.fromkeys(found))
     coreutils = [d + "/" + n for n in COREUTILS for d in ("/bin", "/usr/bin")]
     git = [GIT_ROOT / "bin" / "git"]
-    return {"shell": real(SHELLS), "coreutils": real(coreutils), "git": real(git)}
+    return {"shell": real(SHELLS), "coreutils": real([*coreutils, *extra_coreutils]), "git": real(git)}
 
 
 def _unique(paths: Iterable[object]) -> List[str]:
@@ -605,6 +685,16 @@ def prepare(stack, engine, ctx, *, model, timeout: float, runtime) -> Launch:
             plugin = root / "plugin"
             shutil.copytree(built, plugin)
             reads.append(plugin)
+    protected = (home, *logins, *keychains)
+    venv_bin: Optional[Path] = None
+    venv_pythons: Tuple[Path, ...] = ()
+    tool_bins: Tuple[Path, ...] = ()
+    tool_dirs: Tuple[Path, ...] = ()
+    if policy.general_shell:
+        venv_bin, venv_pythons, venv_reads = _project_venv(cwd, protected, user_home)
+        tool_bins, tool_reads, tool_dirs = _safe_tool_paths(SHELL_TOOLS, protected, user_home, explicit=(node,))
+        reads.extend(venv_reads)
+        reads.extend(tool_reads)
     granted = [*repo, *reads, scratch]
     for path in granted:
         # A grant holding any of these would hand it to the child, whatever the deny list says.
@@ -658,10 +748,11 @@ def prepare(stack, engine, ctx, *, model, timeout: float, runtime) -> Launch:
         runtime_reads=tuple(reads), extra_reads=ctx.extra_reads,
         kubeconfig=access.config if access else None, kube_hosts=access.hosts if access else (), board_socket=board[SOCKET], auth_port=port, model=name,
         board_token=board[TOKEN], auth_token=auth.token,
-        executables={"python": (Path(sys.executable).resolve(),), "runtime": (binary,),
+        executables={"python": tuple(dict.fromkeys((Path(sys.executable).resolve(), *venv_pythons))),
+                     "runtime": (binary,),
                      "runtime-helpers": runtime.helpers(binary),
                      **({"kubectl": (access.kubectl,)} if access else {}),
-                     **(_shell_executables() if policy.general_shell else {})})
+                     **(_shell_executables(tool_bins) if policy.general_shell else {})})
     settings = srt_settings(policy, res)
     config = root / "policy.json"
     config.write_text(json.dumps(settings))
@@ -670,6 +761,9 @@ def prepare(stack, engine, ctx, *, model, timeout: float, runtime) -> Launch:
               "/opt/homebrew/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
     if "git" in policy.process_exec:
         search.insert(0, GIT_ROOT / "bin")
+    if policy.general_shell:
+        front = [*(([venv_bin] if venv_bin else ())), Path(sys.executable).parent]
+        search = [*front, *search, *tool_dirs]
     env = {k: os.environ[k] for k in ("LANG", "LC_ALL", "LC_CTYPE") if k in os.environ}
     env.setdefault("LANG", "en_US.UTF-8")
     if access:

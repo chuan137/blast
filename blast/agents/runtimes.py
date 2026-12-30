@@ -57,6 +57,10 @@ if TYPE_CHECKING:  # runner imports this module
 # harness's role skills (``blast.agents.skills``): ``build_command`` switches every other one off.
 ISOLATION = ["--strict-mcp-config", "--setting-sources", "project"]
 CLAUDE_MODELS = ("haiku", "sonnet", "opus")
+_SRT_SCRIPT_NOTE = (
+    "\n\nTemporary scripts: write scratch scripts under $BLAST_SCRATCH and run them through an "
+    "interpreter (python, bash, sh, node); direct ./script execution in scratch is blocked by the sandbox."
+)
 COMPACT_INSTRUCTIONS = ("Keep every fact, decision, number and file path verbatim, every action already taken "
                         "with its result, and all unfinished work. Drop log and tool output filler.")
 
@@ -469,6 +473,8 @@ class ClaudeRuntime:
         if extra:
             system += ("\n\nExtra read-only paths you may read (outside the checkout; writing there fails): "
                        + ", ".join(str(p) for p in extra))
+        if srt and ctx.policy.general_shell:
+            system += _SRT_SCRIPT_NOTE
         cmd = [
             bin or self.default_bin, "-p", prompt,
             "--output-format", "json",
@@ -924,7 +930,9 @@ class CodexRuntime:
             cmd = [exe, "exec", *common, "-s", mode, "-C", str(self.run_dir(ctx))]
         roots = [str((Path(ctx.home).resolve() / p).resolve()) for p in launch_cfg["writable_roots"]]
         # /tmp and $TMPDIR are writable roots by default; a run writes only the run dir and these (t69.21)
-        cmd += ["-c", f"sandbox_workspace_write.writable_roots={json.dumps(roots)}",
+        if policy.isolation == "srt" and policy.general_shell:
+            system += _SRT_SCRIPT_NOTE
+        cmd += ["-c", "sandbox_workspace_write.writable_roots=" + json.dumps(roots),
                 "-c", "sandbox_workspace_write.exclude_slash_tmp=true",
                 "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
                 "-c", f"developer_instructions={_toml(system)}",
