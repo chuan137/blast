@@ -1024,276 +1024,89 @@ console.log(JSON.stringify(compactTimeline(t, null).map(r => [r.kind, r.key, r.n
     ]
 
 
-def test_director_reply_rows_sort_by_actual_execution_time_not_added_at():
-    """Main timeline row order for planner director items:
-    - Case A (message): planner why.kind='message' stays at added_at; reply after impl
-    - Case B (covered): planner why.kind='stuck' with covered route should sort by actual time (report.timestamp)
+def _planner_timeline_task(why_kind):
+    """Probe-1 fixture (refs/t231/probe-1-findings.md): planner is asked at 12:25, impl runs 12:30-12:32,
+    planner runs again at 12:33 and its REPORT (retry: impl) is stamped 12:33."""
+    day = 1798588800  # 2026-12-30 00:00 UTC
+    at = lambda hh, mm: day + hh * 3600 + mm * 60
+    added, impl_start, planner_start = at(12, 25), at(12, 30), at(12, 33)
+    return {
+        "id": "t231",
+        "run": "running",
+        "events": [],
+        "items": [
+            {"key": "planner", "title": "重新规划", "role": "planner", "state": "done", "after": [],
+             "added_at": added, "final": False, "why": {"kind": why_kind}, "transfer": {"scopes": ["impl"]},
+             "model": None, "waits_for": None, "parent": None, "group": None, "cost_usd": 0.0},
+            {"key": "impl", "title": "执行修复", "role": "implementer", "state": "done", "after": [],
+             "added_at": at(12, 27), "final": False, "model": None, "waits_for": None, "parent": None,
+             "group": None, "cost_usd": 0.0},
+        ],
+        "runs": [
+            {"item": "impl", "role": "implementer", "author": "claude-implementer",
+             "started_at": impl_start, "finished_at": at(12, 32), "cost_usd": 0.0},
+            {"item": "planner", "role": "planner", "author": "claude-planner",
+             "started_at": planner_start, "finished_at": planner_start + 40, "cost_usd": 0.0},
+        ],
+        "turns": [{"entries": [
+            {"id": "t231.1", "seq": 1, "timestamp": added, "kind": "msg", "action": "ITEM", "author": "blast",
+             "key": "planner", "title": "重新规划"},
+            {"id": "t231.2", "seq": 2, "timestamp": at(12, 27), "kind": "msg", "action": "ITEM", "author": "blast",
+             "key": "impl", "title": "执行修复"},
+            {"id": "t231.3", "seq": 3, "timestamp": impl_start + 1, "kind": "msg", "action": "PROGRESS",
+             "author": "claude-implementer", "item": "impl", "summary": {"title": "修复中", "points": []}},
+            {"id": "t231.4", "seq": 4, "timestamp": at(12, 32), "kind": "msg", "action": "REPORT",
+             "author": "claude-implementer", "item": "impl", "summary": {"title": "修复完成", "points": []}},
+            {"id": "t231.5", "seq": 5, "timestamp": planner_start, "kind": "msg", "action": "REPORT",
+             "author": "claude-planner", "item": "planner", "summary": {"title": "改由 impl 执行", "points": []},
+             "retry": ["impl"]},
+        ]}],
+    }
 
-    The planner adds a task at 12:25, impl runs at 12:30-?, planner reports back at 12:33.
-    - Case A: request→12:25, impl→12:30, reply→12:33 (message path, NOT covered)
-    - Case B: covered planner block should be at 12:33 (actual execution), NOT 12:25 (added_at)
 
-    Probe refs: refs/t231/probe-1-findings.md, refs/t231/probe-1-notes.md"""
-
+def _timeline_rows(why_kind):
+    """Run storyItems + activityRows on the probe fixture; return the decision and the main timeline rows."""
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")
-
-    # Helper: build a task fixture with two director items (planner@1 that creates planner@2 midstream)
-    def task_with_director_reply(why_kind, add_ts=12*3600+25*60, impl_ts=12*3600+30*60, planner_ts=12*3600+33*60+30):
-        """
-        Create a fixture with:
-        - planner@1: initial planning (not tested, just for context)
-        - planner@2: added_at=12:25, why.kind=why_kind, state='done', final=false
-          transfer.scopes=['impl'] (length 1), one REPORT at timestamp=12:33:30
-          REPORT has retry=['impl'], no close/flow_id/items (covered conditions)
-        - impl: role=implementer, run started_at=12:30:00
-        """
-        return {
-            "id": "t231",
-            "run": "running",
-            "events": [],
-            "items": [
-                {
-                    "key": "planner@1",
-                    "title": "Initial plan",
-                    "role": "planner",
-                    "state": "done",
-                    "after": [],
-                    "added_at": add_ts - 300,
-                    "final": False,
-                    "model": None,
-                    "waits_for": None,
-                    "parent": None,
-                    "group": None,
-                    "cost_usd": 0.0,
-                },
-                {
-                    "key": "planner@2",
-                    "title": "Planner replan",
-                    "role": "planner",
-                    "state": "done",
-                    "after": [],
-                    "added_at": add_ts,
-                    "final": False,
-                    "why": {"kind": why_kind},
-                    "transfer": {"scopes": ["impl"]},
-                    "model": None,
-                    "waits_for": None,
-                    "parent": None,
-                    "group": None,
-                    "cost_usd": 0.0,
-                },
-                {
-                    "key": "impl",
-                    "title": "Implement the fix",
-                    "role": "implementer",
-                    "state": "done",
-                    "after": [],
-                    "added_at": add_ts + 300,
-                    "final": False,
-                    "model": None,
-                    "waits_for": None,
-                    "parent": None,
-                    "group": None,
-                    "cost_usd": 0.0,
-                },
-            ],
-            "runs": [
-                {
-                    "item": "planner@1",
-                    "role": "planner",
-                    "author": "claude-planner",
-                    "started_at": add_ts - 600,
-                    "finished_at": add_ts - 300,
-                    "cost_usd": 0.0,
-                },
-                {
-                    "item": "impl",
-                    "role": "implementer",
-                    "author": "claude-implementer",
-                    "started_at": impl_ts,
-                    "finished_at": impl_ts + 100,
-                    "cost_usd": 0.0,
-                },
-                {
-                    "item": "planner@2",
-                    "role": "planner",
-                    "author": "claude-planner",
-                    "started_at": planner_ts,
-                    "finished_at": planner_ts + 50,
-                    "cost_usd": 0.0,
-                },
-            ],
-            "turns": [
-                {
-                    "entries": [
-                        {
-                            "id": "t231.1",
-                            "seq": 1,
-                            "timestamp": add_ts - 600,
-                            "kind": "msg",
-                            "action": "ITEM",
-                            "author": "blast",
-                            "key": "planner@1",
-                            "title": "Initial plan",
-                        },
-                        {
-                            "id": "t231.2",
-                            "seq": 2,
-                            "timestamp": add_ts,
-                            "kind": "msg",
-                            "action": "ITEM",
-                            "author": "blast",
-                            "key": "planner@2",
-                            "title": "Planner replan",
-                        },
-                        {
-                            "id": "t231.3",
-                            "seq": 3,
-                            "timestamp": add_ts + 300,
-                            "kind": "msg",
-                            "action": "ITEM",
-                            "author": "blast",
-                            "key": "impl",
-                            "title": "Implement the fix",
-                        },
-                        {
-                            "id": "t231.4",
-                            "seq": 4,
-                            "timestamp": planner_ts,
-                            "kind": "msg",
-                            "action": "REPORT",
-                            "author": "claude-planner",
-                            "item": "planner@2",
-                            "summary": {"title": "Replan done", "points": []},
-                            "retry": ["impl"],  # covered condition: has retry
-                        },
-                        {
-                            "id": "t231.5",
-                            "seq": 5,
-                            "timestamp": impl_ts + 50,
-                            "kind": "msg",
-                            "action": "REPORT",
-                            "author": "claude-implementer",
-                            "item": "impl",
-                            "summary": {"title": "Implementation done", "points": []},
-                        },
-                    ]
-                }
-            ],
-        }
-
-    script = PRELUDE + """
-const S = (text) => ({title: (text || '').split('\\n')[0], points: []});
-
-// Case A: why.kind='message' (NOT covered)
-const taskA = {
-  id: 't231',
-  run: 'running',
-  events: [],
-  items: [
-    {key: 'planner@2', title: 'msg', role: 'planner', state: 'done', after: [], added_at: 45000, final: false,
-     why: {kind: 'message'}, transfer: {scopes: ['impl']}, model: null, waits_for: null, parent: null, group: null, cost_usd: 0},
-    {key: 'impl', title: 'work', role: 'implementer', state: 'done', after: [], added_at: 45300, final: false,
-     model: null, waits_for: null, parent: null, group: null, cost_usd: 0}
-  ],
-  runs: [
-    {item: 'impl', role: 'implementer', started_at: 45000, finished_at: 45100, cost_usd: 0},
-    {item: 'planner@2', role: 'planner', started_at: 45210, finished_at: 45260, cost_usd: 0}
-  ],
-  turns: [{entries: [
-    {id: 't231.1', seq: 1, timestamp: 45000, kind: 'msg', action: 'ITEM', author: 'blast', key: 'planner@2'},
-    {id: 't231.2', seq: 2, timestamp: 45000, kind: 'msg', action: 'ITEM', author: 'blast', key: 'impl'},
-    {id: 't231.3', seq: 3, timestamp: 45210, kind: 'msg', action: 'REPORT', author: 'claude-planner', item: 'planner@2',
-     summary: S('Msg plan'), retry: ['impl']},
-    {id: 't231.4', seq: 4, timestamp: 45050, kind: 'msg', action: 'REPORT', author: 'claude-implementer', item: 'impl',
-     summary: S('Work done')}
-  ]}]
-};
-
-// Case B: why.kind='stuck' (covered=true) — the failing case
-const taskB = {
-  id: 't231',
-  run: 'running',
-  events: [],
-  items: [
-    {key: 'planner@2', title: 'stuck', role: 'planner', state: 'done', after: [], added_at: 45000, final: false,
-     why: {kind: 'stuck'}, transfer: {scopes: ['impl']}, model: null, waits_for: null, parent: null, group: null, cost_usd: 0},
-    {key: 'impl', title: 'work', role: 'implementer', state: 'done', after: [], added_at: 45300, final: false,
-     model: null, waits_for: null, parent: null, group: null, cost_usd: 0}
-  ],
-  runs: [
-    {item: 'impl', role: 'implementer', started_at: 45000, finished_at: 45100, cost_usd: 0},
-    {item: 'planner@2', role: 'planner', started_at: 45210, finished_at: 45260, cost_usd: 0}
-  ],
-  turns: [{entries: [
-    {id: 't231.1', seq: 1, timestamp: 45000, kind: 'msg', action: 'ITEM', author: 'blast', key: 'planner@2'},
-    {id: 't231.2', seq: 2, timestamp: 45000, kind: 'msg', action: 'ITEM', author: 'blast', key: 'impl'},
-    {id: 't231.3', seq: 3, timestamp: 45210, kind: 'msg', action: 'REPORT', author: 'claude-planner', item: 'planner@2',
-     summary: S('Stuck plan'), retry: ['impl']},
-    {id: 't231.4', seq: 4, timestamp: 45050, kind: 'msg', action: 'REPORT', author: 'claude-implementer', item: 'impl',
-     summary: S('Work done')}
-  ]}]
-};
-
-// Test decisionBranch first: verify stuck planner is covered
-const dbA = decisionBranch(taskA, taskA.items[0], taskA.turns[0].entries[2]);
-const dbB = decisionBranch(taskB, taskB.items[0], taskB.turns[0].entries[2]);
-
-// Get activityRows: should sort by ts (planner report @45210 should come AFTER impl @45000)
-const storyA = storyItems(taskA);
-const rowsA = activityRows(taskA, storyA.past, storyA.closing);
-const activitiesA = rowsA.filter(r => r.kind === 'block').map(r => ({key: r.it.key, ts: r.ts, activity: r.activity}));
-
-const storyB = storyItems(taskB);
-const rowsB = activityRows(taskB, storyB.past, storyB.closing);
-const activitiesB = rowsB.filter(r => r.kind === 'block').map(r => ({key: r.it.key, ts: r.ts, activity: r.activity}));
-
-console.log(JSON.stringify({
-  caseA: {decisionBranch: dbA, activities: activitiesA},
-  caseB: {decisionBranch: dbB, activities: activitiesB}
-}));
+    task = _planner_timeline_task(why_kind)
+    script = PRELUDE + f"""
+const task = {json.dumps(task)};
+const planner = task.items[0];
+const report = task.turns[0].entries.find(e => e.action === 'REPORT' && e.item === 'planner');
+const decision = decisionBranch(task, planner, report);
+const story = storyItems(task);
+const rows = activityRows(task, story.past, story.closing?.block);
+console.log(JSON.stringify({{
+  decision: decision ?? null,
+  rows: rows.map(r => ({{key: r.it.key, ts: r.ts, activity: r.activity ? r.activity.kind : 'block'}})),
+}}));
 """
+    out = subprocess.run([node, "--input-type=module", "-e", script], env={**os.environ, "TZ": "UTC"},
+                         capture_output=True, text=True, check=True).stdout
+    return json.loads(out)
 
-    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], env={**os.environ, "TZ": "UTC"},
-                                    capture_output=True, text=True, check=True).stdout)
 
-    # Case A: message path (not covered)
-    assert res["caseA"]["decisionBranch"] is None, "message why.kind should NOT be covered (decisionBranch returns null)"
-    # Verify planner request and impl are in correct order
-    act_a = res["caseA"]["activities"]
-    impl_rows_a = [r for r in act_a if r["key"] == "impl"]
-    planner_rows_a = [r for r in act_a if r["key"] == "planner@2"]
-    assert len(impl_rows_a) > 0 and len(planner_rows_a) > 0
-    # In case A, there should be both a request and a block activity for planner
-    # The request comes at added_at (45000), impl at 45000, planner reply at 45210
-    # So final order should have impl before planner's block row
-    if planner_rows_a:
-        for planner_row in planner_rows_a:
-            if planner_row.get("activity") == "block":
-                # The planner's block row (the final outcome) should come AFTER impl
-                assert planner_row["ts"] >= min(r["ts"] for r in impl_rows_a), \
-                    f"Case A: planner reply block ({planner_row['ts']}) should NOT come before impl ({impl_rows_a})"
+def test_planner_reply_after_a_covered_routing_decision_sorts_by_execution_time():
+    """Covered decision (why.kind='stuck' routed to impl): the planner's block sits where it actually
+    ran (its REPORT, 12:33), after the impl run (12:30). It must not sort at added_at (12:25)."""
+    res = _timeline_rows("stuck")
+    assert res["decision"] == "impl", "fixture must be covered: decisionBranch should return 'impl'"
+    keys = [r["key"] for r in res["rows"]]
+    assert "planner" in keys and "impl" in keys, res["rows"]
+    assert keys.index("impl") < keys.index("planner"), \
+        f"planner reply (ran 12:33) sorts before impl work (ran 12:30): {res['rows']}"
 
-    # Case B: stuck path (should be covered, and shows the core bug)
-    assert res["caseB"]["decisionBranch"] == "impl", "stuck why.kind SHOULD be covered (decisionBranch returns 'impl')"
-    # This is the key failing assertion: planner block is wrongly sorted at added_at (45000)
-    # instead of at execution time (45210)
-    act_b = res["caseB"]["activities"]
-    impl_rows_b = [r for r in act_b if r["key"] == "impl"]
-    planner_rows_b = [r for r in act_b if r["key"] == "planner@2"]
-    assert len(impl_rows_b) > 0 and len(planner_rows_b) > 0
 
-    # Sort by ts to check order in final row list
-    all_rows_b = sorted(act_b, key=lambda r: r["ts"])
-    impl_idx = next(i for i, r in enumerate(all_rows_b) if r["key"] == "impl")
-    planner_idx = next(i for i, r in enumerate(all_rows_b) if r["key"] == "planner@2")
-
-    # The core bug: covered planner block is at added_at (45000), so planner comes BEFORE impl
-    # This test should FAIL with the current buggy code
-    # After fix: planner's execution time (45210) will place it AFTER impl (45000)
-    assert planner_idx > impl_idx, \
-        f"Case B (covered): planner block row should sort AFTER impl row (bug: at added_at, it sorts BEFORE). " \
-        f"Row order: {all_rows_b}"
-
+def test_planner_message_request_stays_at_added_at_and_reply_follows_the_work():
+    """Guard (not covered, why.kind='message'): the human request stays at its added_at (12:25),
+    before impl; the planner's reply follows impl."""
+    res = _timeline_rows("message")
+    assert res["decision"] is None, "message why.kind must not be covered"
+    rows = res["rows"]
+    request = [i for i, r in enumerate(rows) if r["key"] == "planner" and r["activity"] == "request"]
+    reply = [i for i, r in enumerate(rows) if r["key"] == "planner" and r["activity"] == "block"]
+    impl = [i for i, r in enumerate(rows) if r["key"] == "impl"]
+    assert request and reply and impl, rows
+    assert request[0] < impl[0], f"request must come before impl: {rows}"
+    assert reply[-1] > impl[0], f"planner reply must come after impl: {rows}"
