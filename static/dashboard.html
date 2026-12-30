@@ -980,7 +980,8 @@
     .brief.hidden, .brief.is-item-hidden { display: none; }
     body:is(.view-audit, .view-settings, .view-inbox, .view-bookmarks, .view-backlog) #task-brief { display: none; }
     body:is(.view-inbox, .view-bookmarks) #task-bar-context > :not(#task-title-text),
-    body:is(.view-inbox, .view-bookmarks) #view-menu-wrap { display: none; }
+    body:is(.view-inbox, .view-bookmarks) #view-menu-wrap,
+    body:is(.view-inbox, .view-bookmarks, .view-settings) #task-bar-actions { display: none; }
     /* Inbox action rows */
     .policy-card { display: grid; gap: 7px; padding: 14px; margin: 8px 0; border-radius: 9px; background: var(--bg-surface); border: 1px solid var(--border-medium); border-left: 3px solid var(--accent-amber); font-size: 13px; overflow-wrap: anywhere; }
     .policy-meta, .policy-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
@@ -1355,7 +1356,7 @@
     .conclusion[data-state=decision] { --signal: var(--accent-amber); }
     .conclusion[data-state=done] { --signal: var(--accent-green); }
     .conclusion-row { display: flex; align-items: center; gap: 12px; }
-    main:has(.conclusion) #task-status-text, main:has(.conclusion) #task-status-pill :is(.dot, .sep) { display: none; }
+    #task-bar-actions { display: flex; align-items: center; gap: 6px; flex: none; }
     .conclusion-row strong { color: var(--signal); white-space: nowrap; }
     .conclusion-row strong::before { content: ''; display: inline-block; vertical-align: 2px; margin-right: 7px; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
     .conclusion-row .cmp-btn { flex: none; }
@@ -2660,6 +2661,8 @@
         </div>
         <h2 id="settings-title" class="bar-title flex-1 hidden">设置</h2>
 
+        <div id="task-bar-actions"></div>
+
         <div id="view-menu-wrap" class="menu-wrap">
           <button id="view-menu-btn" onclick="toggleViewMenu(event)" class="icon-btn" title="View and task actions" aria-haspopup="menu" aria-expanded="false">
             <svg viewBox="0 0 24 24"><g fill="currentColor" stroke="none"><circle cx="12" cy="5.5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="18.5" r="1.6"/></g></svg>
@@ -3151,6 +3154,33 @@
           addAction('close-direct', '直接关闭，不生成摘要', '<path d="M6 6l12 12M18 6L6 18"/>', function() {
             resolveTaskFromDock(task.id, true).then(function(r) { if (!r.ok) showToast(r.error); });
           });
+        }
+      }
+      // Task-bar action buttons: Resume (paused/closed) and Merge (canMerge) beside the title.
+      var barActionsEl = document.getElementById('task-bar-actions');
+      if (barActionsEl) {
+        barActionsEl.innerHTML = '';
+        if (isServerMode) {
+          (taskDockModel(task).drive || []).forEach(function(d) {
+            if (d.act === 'resume') {
+              var btn = document.createElement('button');
+              btn.type = 'button';
+              btn.dataset.act = 'resume';
+              btn.className = 'cmp-btn';
+              btn.textContent = '恢复';
+              btn.onclick = function() { driveTask(d.change); };
+              barActionsEl.appendChild(btn);
+            }
+          });
+          if (changesCardModel(task, CHANGES[task.id] && CHANGES[task.id].total || null).canMerge) {
+            var mergeBtn = document.createElement('button');
+            mergeBtn.type = 'button';
+            mergeBtn.dataset.act = 'merge';
+            mergeBtn.className = 'cmp-btn';
+            mergeBtn.textContent = '合并';
+            mergeBtn.onclick = function() { openDiff(''); };
+            barActionsEl.appendChild(mergeBtn);
+          }
         }
       }
       // One short fact beside the status: the agent at work, else a plan's progress; details go in the tooltip
@@ -5378,7 +5408,8 @@
       var seenKeys = {};
       items.forEach(function(it) {
         seenKeys[it.key] = true;
-        var count = entryCounts[it.key] || 0;
+        var th = window.blastUI.lib.threadLink(task, it);
+        var count = th ? th.replyCount : (entryCounts[it.key] || 0);
         var summary = latestSummary[it.key] || '';
         var people = Object.values(peopleByItem[it.key] || {});
         var costText = typeof it.cost_usd === 'number' && it.cost_usd > 0 ? ('$' + it.cost_usd.toFixed(2)) : '';

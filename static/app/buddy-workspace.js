@@ -158,28 +158,9 @@ const NEXT_QUESTION = '下一步该怎么做？';
 const states = { running: '运行中', queued: '排队中', idle: '未在运行', decision: '需决定', done: '已完成', closed: '已关闭', draft: '草稿', paused: '已暂停' };
 
 export function Conclusion({ task, draftKey, ctx, onConsult, onPolicy, onResume }) {
-  const c = task.timeline_status;
-  const actions = {
-    item: ['去处理', () => ctx.openItem(c.item, { focus: true })],
-    policy: ['查看请求', () => onPolicy(c.request)],
-    changes: ['查看改动', () => ctx.openDiff('')],
-  };
-  const action = actions[c.action];
-  const active = task.active_run;
-  const runningItem = active && task.items?.find(i => i.key === active.item);
-  // pausing stops new steps only; the one already running finishes, so say that beside 已暂停
-  const finishing = c.state === 'paused' && active && '当前步骤会跑完，之后不再启动新步骤';
-  const detail = finishing || c.reason || (c.state === 'running' && active && (runningItem?.headline || active.item || active.role)) ||
-    (c.state === 'done' && task.conclusion?.split('\n')[0]) || '';
-  return html`<section class="conclusion" data-state=${c.state}>
-    <div class="conclusion-row">
-      <strong role="status">${states[c.state]}</strong>
-      <span class="conclusion-reason">${detail}</span>
-      ${action ? html`<button type="button" class="cmp-btn is-primary" onClick=${action[1]}>${action[0]}</button>` : null}
-      ${onResume ? html`<button type="button" class="cmp-btn is-primary" data-act="resume-top" onClick=${onResume}>▶ 恢复</button>` : null}
-    </div>
-    <${BuddyHint} key=${task.buddy_hint?.id} task=${task} draftKey=${draftKey} ctx=${ctx} onConsult=${onConsult} />
-  </section>`;
+  const hint = task && task.buddy_hint;
+  if (!hint) return null;
+  return html`<${BuddyHint} key=${hint.id} task=${task} draftKey=${draftKey} ctx=${ctx} onConsult=${onConsult} />`;
 }
 
 export function BuddyHint({ task, draftKey, ctx, onConsult }) {

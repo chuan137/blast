@@ -491,6 +491,42 @@ def test_execution_board_renders_task_items_sorted_by_status_and_opens_thread_pa
     assert "BOARD OK" in res.stdout
 
 
+def test_execution_board_renders_task_items_sorted_by_status_and_opens_thread_panel(node):
+    """执行看板：切到『执行看板』tab → #view-backlog 渲染当前任务的线程行 .board-row[data-item]，
+    按状态排列（进行中在最上）。每行含状态标记+标题+回复数。点一行 → 打开右侧 #thread-panel。"""
+    env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast_data.static")),
+           "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
+    res = subprocess.run([node, "--import", "./register.mjs", "board.mjs"], cwd=JS, env=env,
+                         capture_output=True, text=True, timeout=120)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "BOARD OK" in res.stdout
+
+
+def test_top_actions_remove_status_bar_move_operations_to_title(node):
+    """验收2: 顶部状态条移除、"恢复"等操作移到标题栏右侧。
+    - (a) #task-conclusion 内无 .conclusion-row 状态条
+    - (b) 状态缩成 #task-status-pill 标题旁
+    - (c) "恢复" 操作在 #center-bar 右侧，不在 .conclusion 内
+    - BuddyHint (.bd-hint) 必须保留"""
+    env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast_data.static")),
+           "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
+    res = subprocess.run([node, "--import", "./register.mjs", "top_actions.mjs"], cwd=JS, env=env,
+                         capture_output=True, text=True, timeout=120)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "TOP ACTIONS TESTS COMPLETE" in res.stdout
+
+
+def test_package_lock_json_must_not_exist():
+    """验收3: 误提交的空 package-lock.json 文件必须删除。
+    tests/integration/package-lock.json 不应存在（或应为正确的锁文件，不是空的）。"""
+    # package-lock.json 应该在 tests/integration/ 目录（即 JS.parent）
+    package_lock_path = JS.parent / "package-lock.json"
+    # 直接检查文件是否存在
+    # 现状文件存在 → 本测试会失败（RED）
+    assert not package_lock_path.exists(), \
+        f"tests/integration/package-lock.json should not exist (it's an empty miscommit), but found at {package_lock_path}"
+
+
 def test_audit_findings_render_on_tab_with_unread_badge_and_clear_on_open(node):
     """审计：切到『审计』tab → #view-audit 渲染当前任务的 buddy_findings，
     新的在上。Tab 显示未读角标 [data-unread]，打开后角标清零，已读记录存 localStorage。"""
@@ -500,4 +536,63 @@ def test_audit_findings_render_on_tab_with_unread_badge_and_clear_on_open(node):
                          capture_output=True, text=True, timeout=120)
     assert res.returncode == 0, res.stdout + res.stderr
     assert "AUDIT FINDINGS TESTS COMPLETE" in res.stdout
+
+
+def test_four_conclusions_and_title_bar_actions(node):
+    """四条新的验收红灯测试 (A/B/C/D)：
+    A - 状态文字可见：task 有 conclusion 时，title 旁 #task-status-text 应显示、非被隐藏
+    B - paused 任务标题栏有恢复按钮：#center-bar 内应有 [data-act="resume"] 按钮
+    C - 可合并任务标题栏有合并按钮：#center-bar 内应有 [data-act="merge"] 按钮
+    D - 标题栏与 Tab 间无其他可见行：#task-conclusion 内无 .conclusion-row，BuddyHint 保留"""
+    env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast_data.static")),
+           "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
+    res = subprocess.run([node, "--import", "./register.mjs", "conclusion_four_tests.mjs"], cwd=JS, env=env,
+                         capture_output=True, text=True, timeout=120)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "FOUR TESTS COMPLETE" in res.stdout
+
+
+def test_red3_c_merge_button_via_changesCardModel(node):
+    """验收C 真红测试：合并按钮需依赖真实的 changesCardModel，而非 task.canMerge
+
+    构造：worktree + CHANGES[task.id].total，让 changesCardModel 产出 canMerge=true
+    断言：#center-bar 内应有可见合并按钮（[data-act="merge"] 或含"合并"文字）
+    现状：用真实结构数据（不直造 task.canMerge）时，实现应从 CHANGES 读取状态"""
+    env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast_data.static")),
+           "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
+    res = subprocess.run([node, "--import", "./register.mjs", "red3_c_merge_button.mjs"], cwd=JS, env=env,
+                         capture_output=True, text=True, timeout=120)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "RED3 TEST C COMPLETE" in res.stdout
+
+
+def test_red3_d_empty_conclusion_visibility(node):
+    """验收D 真红测试：空状态条应不可见
+
+    构造：完成任务有 timeline_status，但无 buddy_hint
+    断言：#task-conclusion 为 :empty（无可见子节点），或 display:none
+    现状：空的 section.conclusion 仍渲染，占用 22px 空间 → 实现应返回 null 或移除"""
+    env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast_data.static")),
+           "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
+    res = subprocess.run([node, "--import", "./register.mjs", "red3_d_empty_conclusion.mjs"], cwd=JS, env=env,
+                         capture_output=True, text=True, timeout=120)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "RED3 TEST D COMPLETE" in res.stdout
+
+
+def test_red3_fix3_grouped_items_sorting(node):
+    """验收fix3 真红测试：分组项排序
+
+    测试 storyItems 函数，构造：
+    - 一个分组/容器项（无 run，有子步骤）
+    - 其子步骤已有 started run
+    - 断言：分组项进入 story.past，按子步骤首个 run 的 started_at 排序
+
+    现状：storyItems:521 仅对 isThreadRoot 触发 threadStart，普通分组容器落入 future"""
+    env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast_data.static")),
+           "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
+    res = subprocess.run([node, "--import", "./register.mjs", "red3_fix3_grouped_items.mjs"], cwd=JS, env=env,
+                         capture_output=True, text=True, timeout=120)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "RED3 FIX3: Grouped item test completed" in res.stdout
 

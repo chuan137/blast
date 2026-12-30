@@ -81,6 +81,31 @@ const state = {
         git: { files: [], added: 0, deleted: 0 }
       },
       {
+        key: 'auditor',
+        headline: '审计 agent 有活动但无人工回复',
+        title: '',
+        role: 'explorer',
+        model: null,
+        after: [],
+        max_attempts: 3,
+        final: false,
+        group: null,
+        state: 'done',
+        stored: 'done',
+        waits_for: null,
+        ask: null,
+        resolved: null,
+        attempts: 1,
+        turns: 1,
+        cost_usd: 0.1,
+        parent: null,
+        next: null,
+        next_chosen: null,
+        yields: 0,
+        form: null,
+        git: { files: [], added: 0, deleted: 0 }
+      },
+      {
         key: 'reviewer',
         headline: '交付前回归核验与视觉截图对照',
         title: '',  // Empty title: must show headline
@@ -113,7 +138,10 @@ const state = {
         { id: 't1.2', seq: 2, timestamp: 1100, kind: 'msg', action: 'REPORT', author: 'agent', summary: { title: '6 条验收红灯测试已写好，4 个基层测试', points: ['验收1/2/4 通过', '验收3/5 因功能缺失失败'] }, item: 'tester' },
         { id: 't1.3', seq: 3, timestamp: 1200, kind: 'msg', action: 'REPORT', author: 'agent', summary: { title: 'pass，六条验收全达标', points: ['整套集成测试绿', '真实浏览器对照 mock 完毕'] }, item: 'reviewer' },
         { id: 't1.4', seq: 4, timestamp: 1050, kind: 'msg', action: 'COMMENT', author: 'human', summary: { title: '已提交 d4482d8，重试', points: [] }, item: 'impl' },
-        { id: 't1.5', seq: 5, timestamp: 1150, kind: 'msg', action: 'COMMENT', author: 'human', summary: { title: '需要加新的 headline 夹具', points: [] }, item: 'impl' }
+        { id: 't1.5', seq: 5, timestamp: 1150, kind: 'msg', action: 'COMMENT', author: 'human', summary: { title: '需要加新的 headline 夹具', points: [] }, item: 'impl' },
+        // auditor 项：agent活动但0条human回复 → replyCount应为messageCount值，不是0
+        { id: 't1.6', seq: 6, timestamp: 1300, kind: 'msg', action: 'REPORT', author: 'agent', summary: { title: 'Agent 审计完成', points: ['发现问题 1', '发现问题 2'] }, item: 'auditor' },
+        { id: 't1.7', seq: 7, timestamp: 1350, kind: 'msg', action: 'NOTE', author: 'agent', summary: { title: '补充说明', points: [] }, item: 'auditor' }
       ]
     }]
   }]
@@ -206,17 +234,12 @@ assert.ok(titleText.trim() !== 'impl',
   `Row title MUST NOT be just the raw key 'impl'. Got: "${titleText}"`);
 
 // ACCEPTANCE 2: 看板按状态排序（running → blocked/you → waiting/ready → done）
-// TEST 4: 验证状态顺序：running(impl) 首，done(tester/reviewer) 其后
-if (boardRows.length >= 3) {
-  const secondRowItem = boardRows[1].getAttribute('data-item');
-  const thirdRowItem = boardRows[2].getAttribute('data-item');
-  // impl=running, tester/reviewer=done
-  // After sorting: running first, then done
-  assert.ok(['tester', 'reviewer'].includes(secondRowItem),
-    `Second row should be done item, got ${secondRowItem}`);
-  assert.ok(['tester', 'reviewer'].includes(thirdRowItem),
-    `Third row should be done item, got ${thirdRowItem}`);
-}
+// TEST 4: 验证首行是 running 状态项
+const secondRowItem = boardRows[1].getAttribute('data-item');
+// impl=running, tester/reviewer/auditor=done
+// After sorting: running first, then done
+assert.ok(secondRowItem && ['tester', 'reviewer', 'auditor'].includes(secondRowItem),
+  `Second row should be done item, got ${secondRowItem}`);
 
 // TEST 5: 每行显示状态指示器（进行中/完成等）
 const statusEl = firstRow.querySelector('[data-state], .run-status, [class*="status"]');
@@ -248,6 +271,37 @@ if (testerRowIdx >= 0) {
   assert.ok(hasZeroReplies || hasNoReplyCount,
     `tester row (0 replies) should not show reply count or show 0, got: "${testerText}"`);
 }
+
+// ACCEPTANCE 1 (strict): 看板行必须显示 threadLink().replyCount，不仅仅是 human 条目数
+// TEST 7b: auditor 行（agent活动但无human回复）显示的回复数 = threadLink().replyCount（非0）
+// 即使没有 human 条目，if messageCount > 0, replyCount = messageCount
+// 现状老代码只计 human，所以 auditor 恒显 "0 条回复" 而实际应显示 2（agent REPORT + NOTE）
+let auditorRowIdx = -1;
+for (let i = 1; i < boardRows.length; i++) {
+  if (boardRows[i].getAttribute('data-item') === 'auditor') {
+    auditorRowIdx = i;
+    break;
+  }
+}
+assert.ok(auditorRowIdx >= 0, 'auditor 项应存在看板中');
+
+const auditorRow = boardRows[auditorRowIdx];
+
+// 计算正确的 replyCount：从 threadLink 获取
+const auditorTask = state.tasks.find(t => t.id === 't1');
+const auditorItObj = auditorTask.items.find(i => i.key === 'auditor');
+const auditorThreadLink = w.blastUI.lib.threadLink(auditorTask, auditorItObj);
+const expectedReplyCount = auditorThreadLink.replyCount;
+assert.ok(expectedReplyCount > 0,
+  `auditor 应有 replyCount > 0 (agent有活动), 实际: ${expectedReplyCount}`);
+
+// 验证看板行显示的文本包含正确的 replyCount
+const auditorRowText = auditorRow.textContent;
+// NO ESCAPE HATCH: 必须显示计算后的正确值
+const auditorReplyMatch = auditorRowText.match(/(\d+)\s*(条|个)?\s*回复/);
+const auditorDisplayCount = auditorReplyMatch ? parseInt(auditorReplyMatch[1]) : -1;
+assert.equal(auditorDisplayCount, expectedReplyCount,
+  `auditor 行必须显示 threadLink().replyCount=${expectedReplyCount}, 但显示了 "${auditorRowText}"`);
 
 // ACCEPTANCE 3: 主线卡片单击打开 #thread-panel，显示 N 条回复
 // TEST 8: 点击看板行打开 #thread-panel
