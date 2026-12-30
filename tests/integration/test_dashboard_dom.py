@@ -426,8 +426,8 @@ def test_a_file_ref_field_uploads_and_fills_in_the_path(run):
 
 
 def test_right_drawer_behavior_click_item_opens_close_hides(node):
-    """Right-drawer: clicking a work item (StoryBlock) opens the drawer with ItemView details,
-    hiding timeline/changes. Close button (×) returns to timeline view."""
+    """Clicking a work item (StoryBlock) opens the Conversation tab, not the drill-down drawer.
+    Close button (×) returns to timeline view."""
     env = {"PATH": os.environ["PATH"], "STATE": str(JS.parent / "state.json"),
            "STATIC": str(resources.files("blast_data.static")),
            "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
