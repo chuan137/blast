@@ -656,17 +656,15 @@ def worker_prompt(ctx: RunContext) -> str:
     frozen = _untrusted(("frozen_files", frozen_lines(work["before"]) if work.get("before") else []))
     if ctx.resume and not ctx.compacted:  # a compacted session gets the whole item again, below
         cont = _continuation_blocks(ctx, work, handoff=handoff)
-        if cont:  # what it waits for stays listed, with or without an increment: the full diffs are the fallback
+        if cont or work.get("ran_before"):
             found = any(failed(v) for v in (thaw(work.get("handoff")) or {}).values())
-            listed = (material_blocks(ctx, work) if work.get("after") or ctx.increment or found or work.get("transfer")
+            listed = (material_blocks(ctx, work)
+                      if work.get("after") or ctx.increment or found or work.get("transfer") or work.get("retry_note")
                       else _context_blocks(ctx, work))
             rulings = [b for b in listed if b.startswith("<ruling")]
             materials = [b for b in listed if not b.startswith("<ruling")]
-            if work.get("transfer") and (handoff or yielded is not None):
-                assignment = xml_section("assignment", f"Continue item `{ctx.item}`.", task=ctx.task,
-                                         item=ctx.item, role=ctx.role)
-                return "\n\n".join([assignment] + rulings + cont + frozen + materials)
-            return "\n\n".join(rulings + cont + frozen + materials)
+            parts = rulings + cont + materials
+            return "\n\n".join(parts) if parts else f"Continue item `{ctx.item or work.get('item')}`."
     inputs, outputs = _form_blocks(work, ctx=ctx)
     if not work.get("delegated"):
         _returned(ctx, work.get("handoff"))

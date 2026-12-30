@@ -711,3 +711,58 @@ def test_worker_prompt_omits_task_and_constraints_and_adds_input_ref_headers(tmp
     assert "- tests/integration/js/center_tabs.mjs\n" in out
     assert "- refs/t229/mutex-1-notes.md — Mutex notes — Scheduler skips built-in planner when external Lead joins" in out
     assert "PRIVATE BODY" not in out
+
+
+def test_resumed_same_item_omits_assignment_and_frozen_and_handles_retry_delta(tmp_path):
+    """Resumed same-item turns (continuation or retry) send only delta blocks, no <assignment> or <frozen_files>."""
+    from pathlib import Path
+    from blast.agents.prompting import worker_prompt
+    from blast.agents.runner import RunAssignment, RunContext
+    from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
+
+    eng = bound_engine(str(tmp_path), embedder=FakeEmbedder())
+    roles = {EXPLORER: RoleTraits(), "implementer": RoleTraits(), "reviewer": RoleTraits()}
+    eng.declare_task("t230", title="Delta only", auto=True)
+    eng.add_items("t230", [Item("red", "Red", EXPLORER), Item("impl", "Impl", "implementer", after=("red",))],
+                  roles=roles)
+    eng.report_item("t230", "red", "Red ready.", roles=roles, form={"findings": "ok"})
+    state = eng.get_blackboard_state("t230")
+    base = item_work(items_of(state["entries"])["impl"], state)
+
+    # 1) Continuation with handoff + frozen file
+    cont_work = RunAssignment(task="t230", cwd="/c", item="impl", work={
+        **base,
+        "ran_before": True,
+        "before": [{"item": "red", "files": ["tests/test_cap.py"]}],
+        "handoff": {"impl/review": {"summary": {"title": "Fix bug.", "points": []}, "refs": [],
+                                    "form": {"verdict": "fail", "findings": "off by one"}}},
+        "transfer": {"owner": "implementer"},
+    }).work
+    cont_out = worker_prompt(RunContext(home=Path(eng.root), project=TEST_PROJECT, task="t230",
+                                        role="implementer", author="a", cwd="/c", work=cont_work,
+                                        session_id="s", resume=True, item="impl", board_state=state, seen=set()))
+    assert "<assignment" not in cont_out and "<frozen_files>" not in cont_out
+    assert "<handoff_return>" in cont_out and "Fix bug." in cont_out and "off by one" in cont_out
+
+    # 2) Same-item retry with note only (no handoff/yield/reply)
+    retry_work = RunAssignment(task="t230", cwd="/c", item="impl", work={
+        **base,
+        "ran_before": True,
+        "before": [{"item": "red", "files": ["tests/test_cap.py"]}],
+        "retry_note": {"retry": "t230.9", "author": "human", "prompt": "Focus on edge case."},
+    }).work
+    retry_out = worker_prompt(RunContext(home=Path(eng.root), project=TEST_PROJECT, task="t230",
+                                         role="implementer", author="a", cwd="/c", work=retry_work,
+                                         session_id="s", resume=True, item="impl", board_state=state, seen=set()))
+    assert "<ruling" in retry_out and "Focus on edge case." in retry_out
+    for tag in ("<assignment", "<input_prompt>", "<output_form>", "<frozen_files>"):
+        assert tag not in retry_out, tag
+
+    # 3) Plain retry with no delta at all
+    plain_work = RunAssignment(task="t230", cwd="/c", item="impl", work={
+        **base, "ran_before": True, "changed": [], "before": [{"item": "red", "files": ["tests/test_cap.py"]}],
+    }).work
+    plain_out = worker_prompt(RunContext(home=Path(eng.root), project=TEST_PROJECT, task="t230",
+                                         role="implementer", author="a", cwd="/c", work=plain_work,
+                                         session_id="s", resume=True, item="impl", board_state=state, seen=set()))
+    assert plain_out == "Continue item `impl`."
